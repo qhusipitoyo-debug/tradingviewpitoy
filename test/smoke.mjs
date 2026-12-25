@@ -180,6 +180,26 @@ try {
     `panes=${ema.panes} series=${ema.indicatorSeries.map((s) => s.title).join('/')} markers=${ema.markerCount} vals=${ema.indicatorValues.map((v) => v.label + '=' + (v.value == null ? 'null' : v.value.toFixed(2))).join(' ')}`
   );
 
+  const emaLv = ema.tradeLevels || [];
+  const emaT = ema.trade && ema.trade.last;
+  const emaPanel = ema.tradePanelText || '';
+  check(
+    'Panel trade EMA 5-8-13: garis Entry/TP/SL, RR 1:1.5, expiry, status lock/exit',
+    !!emaT && emaLv.length === 3 &&
+      ['entry', 'tp', 'sl'].every((k) => emaLv.some((l) => l.kind === k)) &&
+      Math.abs(emaLv.find((l) => l.kind === 'entry').price - emaT.entry) < 1e-9 &&
+      Math.abs(emaLv.find((l) => l.kind === 'tp').price - emaT.tp) < 1e-9 &&
+      Math.abs(emaLv.find((l) => l.kind === 'sl').price - emaT.sl) < 1e-9 &&
+      /Entry/.test(emaPanel) && /\bTP\b/.test(emaPanel) && /\bSL\b/.test(emaPanel) && /RR 1:1\.5/.test(emaPanel) &&
+      /Expired \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/.test(emaPanel) &&
+      (ema.trade.active
+        ? /AKTIF/.test(emaPanel) && /terkunci/.test(emaPanel) && /sisa \d+ bar/.test(emaPanel) &&
+          ema.trade.active.locked === true && ema.trade.active.barsLeft >= 1 && ema.trade.active.entryIndex <= ema.bars - 2
+        : /TP TERCAPAI|SL KENA|EXPIRED/.test(emaPanel)) &&
+      /expiry 5 bar/.test(ema.tradeRuleText || ''),
+    `levels=${emaLv.map((l) => l.kind + '=' + l.price).join(',')} status=${emaT?.status} left=${emaT?.barsLeft} panel="${emaPanel.slice(0, 120)}"`
+  );
+
   await setIndicator('bandexpand');
   await waitIndicator('bandexpand');
   const bb = await debug();
@@ -245,14 +265,95 @@ try {
     `panes=${psar.panes} markers=${psar.markerCount} PSAR=${psar.indicatorValues[0]?.value?.toFixed(2)}`
   );
 
+  // 2c. Engine trade deterministik: Buy/Sell + TP/SL + entry terkunci + expiry
+  const tradeEngine = await page.evaluate(() => {
+    const bars = [];
+    let p = 100;
+    for (let i = 0; i < 320; i++) {
+      const drift = Math.sin(i / 11) * 0.35 + Math.sin(i / 3.7) * 0.22 + (i - 160) * 0.002;
+      const o = p;
+      const c = Math.max(1, o + drift + Math.sin(i * 1.7) * 0.25);
+      const h = Math.max(o, c) + 0.3 + Math.abs(Math.sin(i / 5)) * 0.4;
+      const l = Math.min(o, c) - 0.3 - Math.abs(Math.cos(i / 5)) * 0.4;
+      bars.push({ time: 1700000000 + i * 60, open: o, high: h, low: l, close: c, volume: 100 + (i % 17) * 10 });
+      p = c;
+    }
+    const wantExpiry = { sma: 5, ema5813: 5, bandexpand: 7, ccidc: 7, rsicloud: 5, lindamacd: 5, renko: 5, macdpsar: 5 };
+    const modes = [];
+    let tpExits = 0;
+    let slExits = 0;
+    let expiredExits = 0;
+    for (const id of ['sma', 'ema5813', 'bandexpand', 'ccidc', 'rsicloud', 'lindamacd', 'renko', 'macdpsar']) {
+      const res = window.TO_INDICATORS.compute(id, bars, { tfSeconds: 60 });
+      const t = res.trade || {};
+      const h = t.history || [];
+      const issues = [];
+      if (!h.length) issues.push('tanpa trade');
+      else {
+        if (t.expiryBars !== wantExpiry[id]) issues.push('expiryBars=' + t.expiryBars);
+        for (let k = 0; k < h.length; k++) {
+          const x = h[k];
+          const bEntry = bars[x.entryIndex];
+          if (!bEntry || x.entry !== bEntry.close) issues.push(`#${x.id} entry bukan close bar sinyal`);
+          if (x.locked !== true) issues.push(`#${x.id} locked!=true`);
+          if (x.entryIndex > bars.length - 2) issues.push(`#${x.id} entry di bar belum terkonfirmasi`);
+          if (x.side === 'buy' ? !(x.sl < x.entry && x.tp > x.entry) : !(x.sl > x.entry && x.tp < x.entry)) issues.push(`#${x.id} arah TP/SL salah`);
+          const rr = Math.abs(x.tp - x.entry) / Math.abs(x.entry - x.sl);
+          if (Math.abs(rr - 1.5) > 1e-6) issues.push(`#${x.id} RR=${rr}`);
+          if (!x.stopSource) issues.push(`#${x.id} stopSource kosong`);
+          if (x.expiryIndex !== x.entryIndex + t.expiryBars) issues.push(`#${x.id} expiryIndex salah`);
+          if (x.status === 'expired') {
+            expiredExits++;
+            if (x.exitIndex !== x.expiryIndex) issues.push(`#${x.id} expired tidak di expiryIndex`);
+            if (x.exitTime !== bars[x.expiryIndex]?.time) issues.push(`#${x.id} expiryTime salah`);
+            if (x.barsHeld !== t.expiryBars) issues.push(`#${x.id} barsHeld=${x.barsHeld}`);
+          } else if (x.status === 'tp' || x.status === 'sl') {
+            if (x.status === 'tp') tpExits++;
+            else slExits++;
+            if (!(x.exitIndex > x.entryIndex && x.exitIndex < x.expiryIndex)) issues.push(`#${x.id} exit di luar jendela lock`);
+            const bx = bars[x.exitIndex];
+            const hitAtExit = x.side === 'buy'
+              ? (x.status === 'sl' ? bx.low <= x.sl : bx.high >= x.tp)
+              : (x.status === 'sl' ? bx.high >= x.sl : bx.low <= x.tp);
+            if (!hitAtExit) issues.push(`#${x.id} exit tanpa sentuhan level`);
+            for (let j = x.entryIndex + 1; j < x.exitIndex; j++) {
+              const bj = bars[j];
+              const hit = x.side === 'buy' ? (bj.low <= x.sl || bj.high >= x.tp) : (bj.high >= x.sl || bj.low <= x.tp);
+              if (hit) { issues.push(`#${x.id} seharusnya exit di bar ${j}`); break; }
+            }
+          }
+          if (k > 0) {
+            const prev = h[k - 1];
+            if (x.entryIndex < prev.exitIndex) issues.push(`#${x.id} entry saat posisi sebelumnya masih terkunci`);
+            if (prev.status !== 'expired' && x.entryIndex === prev.exitIndex) issues.push(`#${x.id} entry di bar exit TP/SL`);
+          }
+        }
+      }
+      const entryMarkers = (res.markers || []).filter((m) => m.text === 'Buy' || m.text === 'Sell').length;
+      if (entryMarkers !== h.length) issues.push(`marker entry ${entryMarkers} != trade ${h.length}`);
+      modes.push({ id, total: h.length, expiryBars: t.expiryBars, stats: t.stats, issues });
+    }
+    return { modes, tpExits, slExits, expiredExits };
+  });
+  const badModes = tradeEngine.modes.filter((m) => m.issues.length);
+  check(
+    'Engine trade 8 mode: entry Buy/Sell, TP/SL 1.5R, entry terkunci, expiry valid',
+    badModes.length === 0 && tradeEngine.modes.every((m) => m.total > 0) &&
+      tradeEngine.tpExits > 0 && tradeEngine.slExits > 0 && tradeEngine.expiredExits > 0,
+    tradeEngine.modes.map((m) => `${m.id}:${m.total}(exp${m.expiryBars})`).join(' ') +
+      ` · exit TP=${tradeEngine.tpExits} SL=${tradeEngine.slExits} Exp=${tradeEngine.expiredExits}` +
+      (badModes.length ? ' · MASALAH: ' + badModes.map((m) => `${m.id}[${m.issues.join('; ')}]`).join(' ') : '')
+  );
+
   await setIndicator('sma');
   await waitIndicator('sma');
   const smaBack = await debug();
   check(
     'Kembali ke SMA 20/50: pane oscillator ditutup (1 pane)',
     smaBack.panes === 1 && smaBack.indicatorSeries.length === 2 && smaBack.indicatorSeries.every((s) => s.pane === 0) &&
-      /SMA20/.test(smaBack.legendText) && /SMA50/.test(smaBack.legendText),
-    `panes=${smaBack.panes} series=${smaBack.indicatorSeries.map((s) => s.title).join('/')}`
+      /SMA20/.test(smaBack.legendText) && /SMA50/.test(smaBack.legendText) &&
+      (smaBack.tradeLevels || []).length === 3 && /expiry 5 bar/.test(smaBack.tradeRuleText || ''),
+    `panes=${smaBack.panes} series=${smaBack.indicatorSeries.map((s) => s.title).join('/')} levels=${(smaBack.tradeLevels || []).length}`
   );
 
   // 3. Realtime WebSocket BTC: candle harus berubah (dan indikator aktif ikut update)
@@ -349,7 +450,14 @@ try {
   check('Atribusi TradingView diset', attribution.logo === true && attribution.footerLink, JSON.stringify(attribution));
 
   // 11. Error kebersihan
-  check('Tidak ada error console', consoleErrors.length === 0, consoleErrors.join(' | '));
+  // Saat koneksi WebSocket Binance ditutup (ganti pair/timeframe), Chromium kadang
+  // mencatat "Ping received after close" dari server; ini noise jaringan, bukan error app.
+  const benignWsClose = (t) => /Ping received after close/i.test(t);
+  const unexpectedConsole = consoleErrors.filter((t) => !benignWsClose(t));
+  if (consoleErrors.length !== unexpectedConsole.length) {
+    console.log(`INFO  ${consoleErrors.length - unexpectedConsole.length} pesan penutupan WebSocket ("Ping received after close") diabaikan`);
+  }
+  check('Tidak ada error console', unexpectedConsole.length === 0, unexpectedConsole.join(' | '));
   check('Tidak ada uncaught page error', pageErrors.length === 0, pageErrors.join(' | '));
   check('Tidak ada request gagal', failedRequests.length === 0, failedRequests.join(' | '));
 } catch (err) {

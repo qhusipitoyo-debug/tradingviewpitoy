@@ -63,6 +63,17 @@ const legendEl = document.getElementById('legend');
 const footStatsEl = document.getElementById('footStats');
 const footSourcesEl = document.getElementById('footSources');
 const indicatorInfoEl = document.getElementById('indicatorInfo');
+const tradePanelEl = document.getElementById('tradePanel');
+const tradeSideEl = document.getElementById('tradeSide');
+const tradeStatusEl = document.getElementById('tradeStatus');
+const tradeEntryEl = document.getElementById('tradeEntry');
+const tradeTpEl = document.getElementById('tradeTp');
+const tradeSlEl = document.getElementById('tradeSl');
+const tradeRREl = document.getElementById('tradeRR');
+const tradeExpiryEl = document.getElementById('tradeExpiry');
+const tradeLeftEl = document.getElementById('tradeLeft');
+const tradeLockEl = document.getElementById('tradeLock');
+const tradeRuleEl = document.getElementById('tradeRule');
 
 // ---------- Chart ----------
 const chart = createChart(chartEl, {
@@ -126,10 +137,14 @@ const state = {
   pollTimer: null,
   indValues: [],
   markerCount: 0,
+  trade: null,
+  tradeSig: null,
 };
 
 // Seri-seri indikator yang sedang terpasang di chart.
 const indicatorSlots = [];
+// Garis harga Entry/TP/SL posisi terakhir pada seri candle.
+const tradeLines = [];
 
 // ---------- Helpers ----------
 const nfCache = new Map();
@@ -274,11 +289,146 @@ function updateIndicatorInfo() {
   indicatorInfoEl.innerHTML = `Indikator: <b>${mode.label}</b>${ref ? ' · ' + ref : ''}`;
 }
 
-// ---------- Indikator (engine dari public/indicators.js) ----------
+// ---------- Panel posisi (entry Buy/Sell + TP/SL + lock/expiry) ----------
+function fmtUtcStamp(sec) {
+  if (!Number.isFinite(sec)) return '—';
+  const d = new Date(sec * 1000);
+  return d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+}
+
+function clearTradeLines() {
+  for (const item of tradeLines) {
+    try { candles.removePriceLine(item.line); } catch { /* sudah terhapus */ }
+  }
+  tradeLines.length = 0;
+}
+
+function buildTradeLines(trade) {
+  clearTradeLines();
+  const t = trade && trade.last;
+  if (!t) return;
+  const specs = [
+    { kind: 'entry', price: t.entry, color: '#58a6ff', lineStyle: 0, lineWidth: 2, title: 'Entry' },
+    { kind: 'tp', price: t.tp, color: '#26a69a', lineStyle: 2, lineWidth: 1, title: 'TP' },
+    { kind: 'sl', price: t.sl, color: '#ef5350', lineStyle: 2, lineWidth: 1, title: 'SL' },
+  ];
+  for (const sp of specs) {
+    if (!Number.isFinite(sp.price)) continue;
+    const line = candles.createPriceLine({
+      price: sp.price,
+      color: sp.color,
+      lineWidth: sp.lineWidth,
+      lineStyle: sp.lineStyle,
+      axisLabelVisible: true,
+      title: sp.title,
+    });
+    tradeLines.push({ line, kind: sp.kind, title: sp.title, price: sp.price, color: sp.color });
+  }
+}
+
+function renderTradePanel(trade) {
+  const t = trade && trade.last;
+  tradeRREl.textContent = '1:' + (trade && trade.rr != null ? trade.rr : 1.5);
+  if (!t) {
+    tradeSideEl.className = 'side';
+    tradeSideEl.textContent = '—';
+    tradeStatusEl.className = 'status muted';
+    tradeStatusEl.textContent = trade
+      ? `Belum ada sinyal entry pada ${state.bars.length} bar terakhir`
+      : 'memuat aturan entry…';
+    tradeEntryEl.textContent = '—';
+    tradeTpEl.textContent = '—';
+    tradeSlEl.textContent = '—';
+    tradeExpiryEl.textContent = '—';
+    tradeLeftEl.textContent = '';
+    tradeLockEl.textContent = '';
+    tradeRuleEl.textContent = trade
+      ? `Aturan: ${trade.logic} · SL Swing 7 + ATR14 · TP ${trade.rr}R · expiry ${trade.expiryBars} bar`
+      : '';
+    return;
+  }
+  const d = state.pair.digits;
+  const isBuy = t.side === 'buy';
+  tradeSideEl.className = 'side ' + t.side;
+  tradeSideEl.textContent = isBuy ? 'BUY / LONG' : 'SELL / SHORT';
+  const statusMap = {
+    active: ['AKTIF · entry terkunci', ''],
+    tp: ['TP TERCAPAI', 'up'],
+    sl: ['SL KENA', 'down'],
+    expired: ['EXPIRED (masa berlaku habis)', 'muted'],
+  };
+  const st = statusMap[t.status] || [String(t.status).toUpperCase(), 'muted'];
+  tradeStatusEl.className = 'status ' + st[1];
+  tradeStatusEl.textContent = st[0];
+  tradeEntryEl.textContent = fmtPrice(t.entry, d);
+  tradeTpEl.textContent = fmtPrice(t.tp, d);
+  tradeSlEl.textContent = fmtPrice(t.sl, d);
+  tradeExpiryEl.textContent = fmtUtcStamp(t.expiryTime);
+  if (t.status === 'active') {
+    tradeLeftEl.textContent = `sisa ${t.barsLeft} bar · berjalan ${t.barsHeld} bar`;
+    tradeLockEl.textContent = '🔒 Entry terkunci sampai TP/SL/expiry';
+  } else {
+    const pnl = t.pnlPct != null ? `${t.pnlPct >= 0 ? '+' : ''}${t.pnlPct.toFixed(2)}%` : '—';
+    tradeLeftEl.textContent = `${t.barsHeld} bar · exit ${fmtPrice(t.exitPrice, d)} @ ${fmtUtcStamp(t.exitTime)} · PnL ${pnl}`;
+    tradeLockEl.textContent = t.status === 'expired' ? '⏱ Entry kedaluwarsa' : '✓ Posisi ditutup';
+  }
+  tradeRuleEl.textContent = `Aturan: ${trade.logic} · SL ${t.stopSource || '-'} · TP ${t.rr}R · expiry ${t.expiryBars} bar (${trade.expiryNote || '-'})`;
+  tradeRuleEl.title = trade.entryBasis ? `Basis entry: ${trade.entryBasis}` : '';
+}
+
+function applyTrade(trade) {
+  state.trade = trade || null;
+  const t = trade && trade.last;
+  const total = trade && trade.stats ? trade.stats.total : trade && trade.history ? trade.history.length : 0;
+  const sig = t
+    ? [t.id, t.entryTime, t.side, t.status, t.entry, t.tp, t.sl, t.exitTime, t.exitPrice, t.barsLeft, t.barsHeld, total, state.pair.digits, state.indicator].join('|')
+    : `none|${state.indicator}|${state.bars.length}|${state.pair.digits}`;
+  if (sig === state.tradeSig) return;
+  state.tradeSig = sig;
+  renderTradePanel(trade);
+  buildTradeLines(trade);
+}
+
+function resetTradeUI() {
+  state.trade = null;
+  state.tradeSig = null;
+  clearTradeLines();
+  renderTradePanel(null);
+}
+
+function compactTrade(t) {
+  if (!t) return null;
+  return {
+    id: t.id,
+    side: t.side,
+    status: t.status,
+    locked: t.locked,
+    entry: t.entry,
+    sl: t.sl,
+    tp: t.tp,
+    risk: t.risk,
+    rr: t.rr,
+    stopSource: t.stopSource,
+    entryIndex: t.entryIndex,
+    entryTime: t.entryTime,
+    expiryBars: t.expiryBars,
+    expiryIndex: t.expiryIndex,
+    expiryTime: t.expiryTime,
+    exitPrice: t.exitPrice,
+    exitIndex: t.exitIndex,
+    exitTime: t.exitTime,
+    exitReason: t.exitReason,
+    barsHeld: t.barsHeld,
+    barsLeft: t.barsLeft,
+    pnlPct: t.pnlPct,
+  };
+}
+
+// ---------- Indikator (engine dari ./indicators.js) ----------
 function computeIndicatorResult() {
   const eng = window.TO_INDICATORS;
-  if (!eng || typeof eng.compute !== 'function') return { series: [], markers: [] };
-  return eng.compute(state.indicator, state.bars);
+  if (!eng || typeof eng.compute !== 'function') return { series: [], markers: [], trade: null };
+  return eng.compute(state.indicator, state.bars, { tfSeconds: TF_SECONDS[state.interval] });
 }
 
 function clearIndicator() {
@@ -287,6 +437,9 @@ function clearIndicator() {
   }
   indicatorSlots.length = 0;
   try { seriesMarkers.setMarkers([]); } catch { /* abaikan */ }
+  clearTradeLines();
+  state.trade = null;
+  state.tradeSig = null;
   state.indValues = [];
   state.markerCount = 0;
 
@@ -378,6 +531,7 @@ function applyIndicatorData(result) {
   if (!sameShape) {
     clearIndicator();
     buildIndicatorSeries(result);
+    applyTrade(result.trade);
     return;
   }
 
@@ -400,6 +554,7 @@ function applyIndicatorData(result) {
   }
   state.markerCount = (result.markers || []).length;
   try { seriesMarkers.setMarkers(result.markers || []); } catch { /* abaikan */ }
+  applyTrade(result.trade);
 }
 
 // Pasang ulang indikator dari nol (ganti mode indikator / ganti pair / timeframe).
@@ -407,9 +562,12 @@ function setupIndicator() {
   clearIndicator();
   if (!state.bars.length) {
     updateIndicatorInfo();
+    renderTradePanel(null);
     return;
   }
-  buildIndicatorSeries(computeIndicatorResult());
+  const result = computeIndicatorResult();
+  buildIndicatorSeries(result);
+  applyTrade(result.trade);
   updateIndicatorInfo();
   renderLiveLegend();
   updateFoot();
@@ -752,6 +910,7 @@ async function loadData() {
   state.lastCandle = null;
   state.changePercent = null;
   state.prevClose = null;
+  resetTradeUI();
 
   pairNameEl.textContent = cfg.short;
   const direct = state.dataMode === 'direct';
@@ -883,6 +1042,22 @@ window.__debug = () => {
       color: iv.color,
       value: lastTime != null ? iv.map.get(lastTime) ?? null : null,
     })),
+    trade: state.trade
+      ? {
+          logic: state.trade.logic,
+          entryBasis: state.trade.entryBasis,
+          expiryNote: state.trade.expiryNote,
+          expiryBars: state.trade.expiryBars,
+          rr: state.trade.rr,
+          active: compactTrade(state.trade.active),
+          last: compactTrade(state.trade.last),
+          stats: state.trade.stats,
+          history: (state.trade.history || []).slice(-12).map(compactTrade),
+        }
+      : null,
+    tradeLevels: tradeLines.map((l) => ({ kind: l.kind, title: l.title, price: l.price, color: l.color })),
+    tradePanelText: tradePanelEl ? tradePanelEl.textContent.replace(/\s+/g, ' ').trim() : '',
+    tradeRuleText: tradeRuleEl ? tradeRuleEl.textContent.replace(/\s+/g, ' ').trim() : '',
   };
 };
 

@@ -1,6 +1,6 @@
 # Lightweight Charts v5 — Realtime Multi-Pair Demo
 
-Demo chart **TradingView Lightweight Charts v5.4.0** dengan candle bergerak realtime, multi-pair (crypto, emas, forex), timeframe 1m/5m/15m/1h/1D, volume, dan **8 mode indikator** (termasuk port JavaScript dari kumpulan Pine Script [TraderOracle/TradingView](https://github.com/TraderOracle/TradingView)).
+Demo chart **TradingView Lightweight Charts v5.4.0** dengan candle bergerak realtime, multi-pair (crypto, emas, forex), timeframe 1m/5m/15m/1h/1D, volume, **8 mode indikator** (termasuk port JavaScript dari kumpulan Pine Script [TraderOracle/TradingView](https://github.com/TraderOracle/TradingView)), plus **entry posisi Buy/Sell, TP/SL, entry terkunci, dan waktu expired** di tiap mode.
 
 **Live (GitHub Pages, mode statis):** https://qhusipitoyo-debug.github.io/tradingviewpitoy/
 
@@ -9,7 +9,7 @@ Demo chart **TradingView Lightweight Charts v5.4.0** dengan candle bergerak real
 ```bash
 npm install
 npm start             # http://127.0.0.1:4173 (mode server, +Yahoo Finance)
-npm test              # tes server (33 check) + tes mode statis/GitHub Pages (28 check)
+npm test              # tes server (35 check) + tes mode statis/GitHub Pages (30 check)
 npm run test:server   # hanya test/smoke.mjs
 npm run test:static   # hanya test/static.mjs
 ```
@@ -54,6 +54,34 @@ Pilih lewat dropdown **Indikator** di header. Port JavaScript ada di `indicators
 
 Pin indikator dirender memakai pane Lightweight Charts v5 (`chart.addSeries(def, opts, paneIndex)`; pane 1 = oscillator), marker sinyal memakai plugin `createSeriesMarkers` pada seri candle, dan nilai indikator pada bar terakhir/hover tampil di legend. Saat candle berubah realtime (WebSocket) atau quote polling masuk, indikator dihitung ulang dan seri diperbarui. Batas histori 300 bar intraday (365 untuk 1D) agar lookback panjang (mis. `BandExpand` 120 bar) tetap cukup.
 
+## Entry posisi Buy/Sell + TP/SL + entry terkunci + expiry
+
+Setiap mode menghasilkan satu posisi aktif/last trade yang dirender di panel **#tradePanel** (arah BUY/SELL, status, Entry, TP, SL, RR, waktu Expired, sisa bar, status lock) dan tiga garis harga di chart: **Entry** (biru solid), **TP** (hijau putus-putus), **SL** (merah putus-putus). Marker chart menampilkan panah `Buy`/`Sell` di bar entry serta penanda `TP`/`SL`/`Expired` saat posisi ditutup.
+
+> **Catatan penting:** ketujuh skrip Pine indikator sumber tidak mendefinisikan TP/SL maupun waktu expiry secara eksplisit. Karena itu level TP/SL/expiry **ditambatkan pada logika/level indikator masing-masing** dan konvensi strategi TraderOracle/TradingView di repo sumber:
+> - **TP = 1.5R** dari risiko Entry→SL (`Green Hulk Strategy`: `tp = close + 1.5 * (close - sl)`).
+> - **SL default = swing 7 bar ∓ ATR14 × 1.0** (strategi TraderOracle: `swingLookback = 7`, `atrPeriod = 14`, `atrMultiplier = 1.0`; `trailSource = Lows/Highs`, `trailMethod = ATR`). Untuk Buy: `lowest(low, 7) − ATR14`; Sell: `highest(high, 7) + ATR14`.
+> - **Expiry default = 5 bar** (`signalWaitPeriod = 5` di Nebula/UltimateBuySell), kecuali indikator punya jendela sendiri: Band Expand `boxExtend = 7` bar dan CCI Double Cross lookback `cci1WasGreen` 7 bar.
+
+| ID | Sinyal Buy/Sell | SL | TP | Expiry | Dasar |
+|---|---|---|---|---|---|
+| `sma` | SMA20 cross ke atas/bawah SMA50 | Swing 7 ∓ ATR14 | 1.5R | 5 bar | turunan (mode bawaan) |
+| `ema5813` | `showUpBR` / `showDownBR` (transisi aturan 5-8-13) | EMA13 saat sinyal | 1.5R | 5 bar | sinyal & level SL dari `5-8-13.pine`; TP/expiry turunan |
+| `bandexpand` | `drewBox` (squeeze → both bands expanding); Buy bila close ≥ basis BB20, Sell bila close < basis | batas box squeeze (`sqzBot` untuk Buy, `sqzTop` untuk Sell) | 1.5R | 7 bar (`boxExtend`) | sinyal, box SL, expiry dari `BandExpand.pine`; TP turunan |
+| `ccidc` | transisi hijau (`cci1 > cci2 && cci1 ≥ 100`) / merah (`cci1 < cci2 && cci1 < -100 && cci1WasGreen`) | Swing 7 ∓ ATR14 | 1.5R | 7 bar (lookback `cci1WasGreen`) | sinyal & 7 bar dari `CCI Double Cross.pine`; TP/SL turunan |
+| `rsicloud` | Buy: RSI14 cross ke atas 50 & CCI20 > 0 & MF20 > 0; Sell: kebalikannya | Swing 7 ∓ ATR14 | 1.5R | 5 bar | turunan dari 3 komponen `RSI Cloud.pine` |
+| `lindamacd` | histogram `t1 = MACD(3,10) − signal(26)` cross ke atas/bawah 0 | Swing 7 ∓ ATR14 | 1.5R | 5 bar | sinyal turunan dari `LindaMACD.pine` |
+| `renko` | WaveTrend 9/12/3: `wtCross` naik & `wt2 ≤ -53` (Buy), `wtCross` turun & `wt2 ≥ 53` (Sell) | Swing 7 ∓ ATR14 | 1.5R | 5 bar | sinyal dari `RenkoIntensity.pine`; TP/SL/expiry turunan |
+| `macdpsar` | `showBuy` / `showSell` (MACD cross + PSAR + ADX) | PSAR saat sinyal | 1.5R | 5 bar | sinyal & level SL dari `MACD PSAR Indicator.txt`; TP/expiry turunan |
+
+Aturan simulasi posisi (`indicators.js`):
+
+- **Entry** = harga `close` bar sinyal yang sudah terkonfirmasi. Bar terakhir yang masih berjalan hanya dipakai memantau TP/SL/expiry, tidak membuka posisi baru (non-repaint).
+- **Entry terkunci**: begitu posisi terbuka, harga Entry/SL/TP dibekukan dan sinyal baru diabaikan selama posisi aktif (status `active`, `locked: true`) sampai TP tersentuh, SL tersentuh, atau expiry. Setelah posisi ditutup, sinyal terkonfirmasi berikutnya boleh membuka posisi baru (tidak membuka posisi di bar yang sama dengan exit TP/SL).
+- **TP/SL** dicek dengan `high`/`low` bar-bar setelah entry. Bila TP dan SL tersentuh pada bar yang sama, SL didahulukan (konservatif).
+- **Expiry**: `expiryIndex = entryIndex + expiryBars`; posisi berakhir di awal bar ke-`expiryBars` bila belum kena TP/SL. Waktu expiry (`expiryTime`) = open time bar tersebut (atau ekstrapolasi `tfSeconds` bila bar belum ada), ditampilkan UTC di panel.
+- `window.__debug()` menyertakan `trade` (`active`, `last`, `stats`, `history`, `logic`, `expiryBars`, `rr`), `tradeLevels`, `tradePanelText`, dan `tradeRuleText` untuk pengujian.
+
 ## Arsitektur
 
 - `server.mjs`
@@ -62,11 +90,11 @@ Pin indikator dirender memakai pane Lightweight Charts v5 (`chart.addSeries(def,
   - `GET /api/quote?symbol=...` — quote terakhir Yahoo (untuk polling candle yang sedang berjalan).
   - `WS /ws?symbol=...&interval=...` — relay WebSocket Binance (`data-stream.binance.vision`) ke browser.
   - Cache Yahoo di `.cache/yahoo-cache.json` untuk menghindari rate limit 429 dan fallback ke data terakhir saat Yahoo membatasi request.
-- `indicators.js` — mesin mode indikator (`MODES`, `compute(id, bars)`, `get(id)`): SMA/EMA/RMA/StdDev/RSI/CCI/ADX/PSAR + definisi tiap mode (seri, warna, price line, marker).
-- `app.js` — deteksi mode `server`/`direct`, picker pair & indikator, chart v5, candle realtime (`series.update`), pengelolaan pane oscillator & marker, legend OHLC + nilai indikator, debug hook `window.__debug()`.
-- `index.html` — UI (pair, indikator, timeframe, ticker, legend, footer atribusi). Semua aset statis (`index.html`, `app.js`, `indicators.js`, `vendor/`) berada di root repo + `.nojekyll` agar GitHub Pages (deploy from branch `main`, root) langsung menyajikan aplikasi.
-- `test/smoke.mjs` — 33 check mode server: render canvas, crosshair, semua mode indikator, indikator update realtime, WebSocket BTC/PAXG/EUR, timeframe, polling Yahoo, screenshot, atribusi, nol error.
-- `test/static.mjs` — 28 check mode statis: server statis murni di subpath `/tradingviewpitoy/` tanpa `/api` & `/ws`; verifikasi `direct` mode, pair Yahoo tersembunyi, request REST Binance, WebSocket langsung Binance, semua mode indikator, update realtime + CCI, ganti pair emas/forex, screenshot, error.
+- `indicators.js` — mesin mode indikator (`MODES`, `compute(id, bars, { tfSeconds })`, `get(id)`): SMA/EMA/RMA/StdDev/RSI/CCI/ADX/PSAR/ATR + definisi tiap mode (seri, warna, price line, marker) + simulasi trade (entry Buy/Sell, SL/TP 1.5R, entry terkunci, expiry, statistik).
+- `app.js` — deteksi mode `server`/`direct`, picker pair & indikator, chart v5, candle realtime (`series.update`), pengelolaan pane oscillator & marker, panel posisi + garis harga Entry/TP/SL, legend OHLC + nilai indikator, debug hook `window.__debug()`.
+- `index.html` — UI (pair, indikator, timeframe, ticker, legend, panel trade, footer atribusi). Semua aset statis (`index.html`, `app.js`, `indicators.js`, `vendor/`) berada di root repo + `.nojekyll` agar GitHub Pages (deploy from branch `main`, root) langsung menyajikan aplikasi.
+- `test/smoke.mjs` — 35 check mode server: render canvas, crosshair, semua mode indikator, panel trade + garis Entry/TP/SL, engine trade deterministik 8 mode (Buy/Sell, TP/SL, lock, expiry), indikator update realtime, WebSocket BTC/PAXG/EUR, timeframe, polling Yahoo, screenshot, atribusi, kebersihan error.
+- `test/static.mjs` — 30 check mode statis: server statis murni di subpath `/tradingviewpitoy/` tanpa `/api` & `/ws`; verifikasi `direct` mode, pair Yahoo tersembunyi, request REST Binance, WebSocket langsung Binance, semua mode indikator, panel + engine trade, update realtime + CCI, ganti pair emas/forex, screenshot, error.
 
 ## Atribusi
 

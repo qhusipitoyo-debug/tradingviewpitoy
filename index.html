@@ -47,6 +47,19 @@
 
     #legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; font-variant-numeric: tabular-nums; padding: 8px 12px; margin-bottom: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; min-height: 36px; align-items: center; }
     #legend b { color: var(--bright); font-weight: 600; }
+
+    #tradePanel { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; font-size: 12.5px; font-variant-numeric: tabular-nums; min-height: 36px; }
+    #tradePanel b { color: var(--bright); font-weight: 600; }
+    #tradePanel .side { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); font-size: 11px; font-weight: 700; letter-spacing: .3px; color: var(--muted); white-space: nowrap; }
+    #tradePanel .side.buy { color: #26a69a; border-color: #1c5a52; background: rgba(38, 166, 154, .12); }
+    #tradePanel .side.sell { color: #ef5350; border-color: #5a2a2a; background: rgba(239, 83, 80, .12); }
+    #tradePanel .status { font-weight: 700; color: var(--bright); }
+    #tradePanel .status.up { color: var(--up); }
+    #tradePanel .status.down { color: var(--down); }
+    #tradePanel .status.muted { color: var(--muted); }
+    #tradePanel .lock { color: var(--gold); font-size: 11.5px; }
+    #tradePanel .muted { color: var(--muted); font-size: 11.5px; }
+    #tradePanel #tradeRule { flex-basis: 100%; }
     #chart { width: 100%; height: 560px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
     footer { margin-top: 10px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
     footer b { color: var(--bright); font-weight: 600; }
@@ -92,6 +105,18 @@
     </section>
 
     <div id="legend">arahkan kursor ke chart</div>
+    <div id="tradePanel" role="status" aria-live="polite">
+      <span id="tradeSide" class="side">—</span>
+      <span id="tradeStatus" class="status">memuat aturan entry…</span>
+      <span>Entry <b id="tradeEntry">—</b></span>
+      <span>TP <b id="tradeTp" class="up">—</b></span>
+      <span>SL <b id="tradeSl" class="down">—</b></span>
+      <span>RR <b id="tradeRR">1:1.5</b></span>
+      <span>Expired <b id="tradeExpiry">—</b></span>
+      <span id="tradeLeft" class="muted"></span>
+      <span id="tradeLock" class="lock"></span>
+      <span id="tradeRule" class="muted"></span>
+    </div>
     <div id="chart"></div>
 
     <footer>

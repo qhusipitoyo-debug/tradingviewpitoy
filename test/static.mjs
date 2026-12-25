@@ -281,6 +281,21 @@ try {
     `panes=${ema.panes} markers=${ema.markerCount} vals=${ema.indicatorValues.map((v) => v.label + '=' + v.value.toFixed(2)).join(' ')}`
   );
 
+  const emaLv = ema.tradeLevels || [];
+  const emaT = ema.trade && ema.trade.last;
+  const emaPanel = ema.tradePanelText || '';
+  check(
+    'Mode statis · panel trade + garis Entry/TP/SL/expiry di chart',
+    !!emaT && emaLv.length === 3 && ['entry', 'tp', 'sl'].every((k) => emaLv.some((l) => l.kind === k)) &&
+      /Entry/.test(emaPanel) && /\bTP\b/.test(emaPanel) && /\bSL\b/.test(emaPanel) && /RR 1:1\.5/.test(emaPanel) &&
+      /Expired \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/.test(emaPanel) &&
+      (ema.trade.active
+        ? /AKTIF/.test(emaPanel) && /terkunci/.test(emaPanel) && ema.trade.active.locked === true && ema.trade.active.entryIndex <= ema.bars - 2
+        : /TP TERCAPAI|SL KENA|EXPIRED/.test(emaPanel)) &&
+      /expiry 5 bar/.test(ema.tradeRuleText || ''),
+    `levels=${emaLv.map((l) => l.kind + '=' + l.price).join(',')} status=${emaT?.status} left=${emaT?.barsLeft}`
+  );
+
   await setIndicator('bandexpand');
   await waitIndicator('bandexpand');
   const bb = await debug();
@@ -353,6 +368,68 @@ try {
     'Mode statis · MACD + PSAR: titik PSAR overlay + marker Buy/Sell',
     psar.panes === 1 && psar.indicatorSeries.length === 1 && psar.indicatorSeries[0].type === 'dots' && psar.indicatorSeries[0].pane === 0 && psar.indicatorValues[0].value != null && /PSAR/.test(psar.legendText),
     `panes=${psar.panes} markers=${psar.markerCount} PSAR=${psar.indicatorValues[0]?.value?.toFixed(2)}`
+  );
+
+  // Engine trade (mode statis): Buy/Sell + TP/SL + entry terkunci + expiry deterministik
+  const tradeStatic = await page.evaluate(() => {
+    const bars = [];
+    let p = 100;
+    for (let i = 0; i < 320; i++) {
+      const drift = Math.sin(i / 11) * 0.35 + Math.sin(i / 3.7) * 0.22 + (i - 160) * 0.002;
+      const o = p;
+      const c = Math.max(1, o + drift + Math.sin(i * 1.7) * 0.25);
+      bars.push({
+        time: 1700000000 + i * 60, open: o,
+        high: Math.max(o, c) + 0.3 + Math.abs(Math.sin(i / 5)) * 0.4,
+        low: Math.min(o, c) - 0.3 - Math.abs(Math.cos(i / 5)) * 0.4,
+        close: c, volume: 100 + (i % 17) * 10,
+      });
+      p = c;
+    }
+    const wantExpiry = { sma: 5, ema5813: 5, bandexpand: 7, ccidc: 7, rsicloud: 5, lindamacd: 5, renko: 5, macdpsar: 5 };
+    const issues = [];
+    let tp = 0, sl = 0, exp = 0;
+    for (const id of ['sma', 'ema5813', 'bandexpand', 'ccidc', 'rsicloud', 'lindamacd', 'renko', 'macdpsar']) {
+      const res = window.TO_INDICATORS.compute(id, bars, { tfSeconds: 60 });
+      const t = res.trade || {};
+      const h = t.history || [];
+      if (!h.length) { issues.push(`${id}:tanpa trade`); continue; }
+      if (t.expiryBars !== wantExpiry[id]) issues.push(`${id}:expiryBars=${t.expiryBars}`);
+      for (let k = 0; k < h.length; k++) {
+        const x = h[k];
+        if (x.entry !== bars[x.entryIndex]?.close) issues.push(`${id}#${x.id}:entry!=close`);
+        if (x.locked !== true) issues.push(`${id}#${x.id}:not locked`);
+        if (x.entryIndex > bars.length - 2) issues.push(`${id}#${x.id}:unconfirmed`);
+        if (x.side === 'buy' ? !(x.sl < x.entry && x.tp > x.entry) : !(x.sl > x.entry && x.tp < x.entry)) issues.push(`${id}#${x.id}:levels`);
+        if (Math.abs(Math.abs(x.tp - x.entry) / Math.abs(x.entry - x.sl) - 1.5) > 1e-6) issues.push(`${id}#${x.id}:rr`);
+        if (x.expiryIndex !== x.entryIndex + t.expiryBars) issues.push(`${id}#${x.id}:expiryIdx`);
+        if (x.status === 'expired') {
+          exp++;
+          if (x.exitIndex !== x.expiryIndex || x.barsHeld !== t.expiryBars || x.exitTime !== bars[x.expiryIndex]?.time) issues.push(`${id}#${x.id}:expired`);
+        } else if (x.status === 'tp' || x.status === 'sl') {
+          if (x.status === 'tp') tp++; else sl++;
+          if (!(x.exitIndex > x.entryIndex && x.exitIndex < x.expiryIndex)) issues.push(`${id}#${x.id}:exitWindow`);
+          const b = bars[x.exitIndex];
+          const touch = x.side === 'buy'
+            ? (x.status === 'sl' ? b.low <= x.sl : b.high >= x.tp)
+            : (x.status === 'sl' ? b.high >= x.sl : b.low <= x.tp);
+          if (!touch) issues.push(`${id}#${x.id}:exitNoTouch`);
+        }
+        if (k > 0) {
+          const prev = h[k - 1];
+          if (x.entryIndex < prev.exitIndex) issues.push(`${id}#${x.id}:entryWhileLocked`);
+          if (prev.status !== 'expired' && x.entryIndex === prev.exitIndex) issues.push(`${id}#${x.id}:reentryOnExitBar`);
+        }
+      }
+      const entryMarkers = (res.markers || []).filter((m) => m.text === 'Buy' || m.text === 'Sell').length;
+      if (entryMarkers !== h.length) issues.push(`${id}:markers ${entryMarkers}!=${h.length}`);
+    }
+    return { issues, tp, sl, exp };
+  });
+  check(
+    'Mode statis · engine trade 8 mode (Buy/Sell, TP/SL 1.5R, lock, expiry) valid',
+    tradeStatic.issues.length === 0 && tradeStatic.tp > 0 && tradeStatic.sl > 0 && tradeStatic.exp > 0,
+    `exit TP=${tradeStatic.tp} SL=${tradeStatic.sl} Exp=${tradeStatic.exp}` + (tradeStatic.issues.length ? ' · MASALAH: ' + tradeStatic.issues.join('; ') : '')
   );
 
   await setIndicator('sma');
@@ -430,8 +507,9 @@ try {
   await page.screenshot({ path: shot, fullPage: true });
   check('Screenshot mode statis tersimpan', existsSync(shot) && statSync(shot).size > 30000, `${shot} (${statSync(shot).size} bytes)`);
 
-  // 11. Kebersihan error: 404 /api/health memang diharapkan saat mendeteksi mode statis
-  const expectedProbe = (t) => /Failed to load resource.*404/.test(t) || /api\/health/.test(t);
+  // 11. Kebersihan error: 404 /api/health memang diharapkan saat mendeteksi mode statis;
+  // "Ping received after close" adalah noise penutupan WebSocket Binance di Chromium.
+  const expectedProbe = (t) => /Failed to load resource.*404/.test(t) || /api\/health/.test(t) || /Ping received after close/i.test(t);
   const unexpectedConsole = consoleErrors.filter((t) => !expectedProbe(t));
   if (consoleErrors.length !== unexpectedConsole.length) {
     console.log(`INFO  ${consoleErrors.length - unexpectedConsole.length} error console 404 /api/health diabaikan (probe mode statis)`);
