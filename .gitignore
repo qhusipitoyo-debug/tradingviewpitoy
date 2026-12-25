@@ -1,0 +1,5 @@
+node_modules/
+.cache/
+test/screenshot*.png
+*.log
+.DS_Store
