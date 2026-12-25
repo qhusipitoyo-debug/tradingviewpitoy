@@ -6,9 +6,15 @@ const {
   LineSeries,
   ColorType,
   CrosshairMode,
+  createSeriesMarkers,
 } = LightweightCharts;
 
 const TF_SECONDS = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '1d': 86400 };
+const BINANCE_API = 'https://data-api.binance.vision';
+const BINANCE_WS = 'wss://data-stream.binance.vision/ws';
+// Batas bar historis: mode server memakai limit yang sama di server.mjs.
+// 300 bar cukup untuk indikator dengan lookback panjang (BandExpand sqzLook 120 + BB 20).
+const DIRECT_LIMIT = { '1m': 300, '5m': 300, '15m': 300, '1h': 300, '1d': 365 };
 
 const PAIRS = [
   {
@@ -44,6 +50,7 @@ const ALL_PAIRS = PAIRS.flatMap((g) => g.items);
 // ---------- DOM ----------
 const chartEl = document.getElementById('chart');
 const pairSelect = document.getElementById('pair');
+const indicatorSelect = document.getElementById('indicator');
 const tfWrap = document.getElementById('tf');
 const pairNameEl = document.getElementById('pairName');
 const srcNameEl = document.getElementById('srcName');
@@ -54,6 +61,8 @@ const badgeEl = document.getElementById('liveBadge');
 const liveTextEl = document.getElementById('liveText');
 const legendEl = document.getElementById('legend');
 const footStatsEl = document.getElementById('footStats');
+const footSourcesEl = document.getElementById('footSources');
+const indicatorInfoEl = document.getElementById('indicatorInfo');
 
 // ---------- Chart ----------
 const chart = createChart(chartEl, {
@@ -91,21 +100,16 @@ const volumeSeries = chart.addSeries(HistogramSeries, {
 });
 volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 
-const sma20Series = chart.addSeries(LineSeries, {
-  color: '#f0b90b', lineWidth: 2, title: 'SMA 20', lastValueVisible: false, priceLineVisible: false,
-});
-const sma50Series = chart.addSeries(LineSeries, {
-  color: '#58a6ff', lineWidth: 2, title: 'SMA 50', lastValueVisible: false, priceLineVisible: false,
-});
+// Plugin marker pada seri candle (dipakai indikator yang memberi sinyal Buy/Sell/Expand).
+const seriesMarkers = createSeriesMarkers(candles, []);
 
 // ---------- State ----------
 const state = {
   pair: ALL_PAIRS[0],
   interval: '1m',
+  indicator: 'sma',
+  dataMode: 'detecting', // 'server' | 'direct'
   bars: [],
-  closes: [],
-  sma20Map: new Map(),
-  sma50Map: new Map(),
   lastCandle: null,
   meta: {},
   prevClose: null,
@@ -120,7 +124,12 @@ const state = {
   ws: null,
   wsRetryTimer: null,
   pollTimer: null,
+  indValues: [],
+  markerCount: 0,
 };
+
+// Seri-seri indikator yang sedang terpasang di chart.
+const indicatorSlots = [];
 
 // ---------- Helpers ----------
 const nfCache = new Map();
@@ -150,19 +159,66 @@ function updateClock() {
 updateClock();
 setInterval(updateClock, 1000);
 
-// ---------- Picker UI ----------
-for (const g of PAIRS) {
-  const og = document.createElement('optgroup');
-  og.label = g.group;
-  for (const item of g.items) {
-    const opt = document.createElement('option');
-    opt.value = item.id;
-    opt.textContent = item.label;
-    og.appendChild(opt);
+// ---------- Mode data (server vs statis/GitHub Pages) ----------
+async function detectDataMode() {
+  // GitHub Pages selalu statis: langsung pakai mode direct tanpa memancing 404 /api/health.
+  if (location.hostname.endsWith('.github.io') || location.hostname.endsWith('.githubusercontent.io')) {
+    return 'direct';
   }
-  pairSelect.appendChild(og);
+  try {
+    const res = await fetch(new URL('api/health', location.href), {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(2500),
+    });
+    if (res.ok) {
+      const j = await res.json().catch(() => null);
+      if (j && j.ok === true) return 'server';
+    }
+  } catch { /* tidak ada server lokal (mis. GitHub Pages) */ }
+  return 'direct';
 }
-pairSelect.value = state.pair.id;
+
+function applyModeUI() {
+  if (state.dataMode === 'direct') {
+    footSourcesEl.innerHTML =
+      'Data: Binance langsung (crypto, token emas, proxy forex) · WebSocket realtime 24/7 · mode statis tanpa server · ' +
+      '<a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a>';
+  } else {
+    footSourcesEl.innerHTML =
+      'Data: Binance (crypto &amp; token emas, WebSocket realtime) · Yahoo Finance (forex spot &amp; gold futures, polling 5 dtk) · ' +
+      '<a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a>';
+  }
+}
+
+// ---------- Picker UI ----------
+function visiblePairGroups() {
+  // Mode statis (GitHub Pages) tidak bisa memanggil Yahoo (CORS), jadi hanya pair Binance yang tampil.
+  return PAIRS.map((g) => ({
+    group: g.group,
+    items: g.items.filter((p) => state.dataMode === 'server' || p.source === 'binance'),
+  })).filter((g) => g.items.length);
+}
+
+function buildPairPicker() {
+  const groups = visiblePairGroups();
+  const allowed = groups.flatMap((g) => g.items);
+  if (!allowed.some((p) => p.id === state.pair.id)) state.pair = allowed[0] || ALL_PAIRS[0];
+
+  pairSelect.innerHTML = '';
+  for (const g of groups) {
+    const og = document.createElement('optgroup');
+    og.label = g.group;
+    for (const item of g.items) {
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      opt.textContent = item.label;
+      og.appendChild(opt);
+    }
+    pairSelect.appendChild(og);
+  }
+  pairSelect.value = state.pair.id;
+}
+
 pairSelect.addEventListener('change', () => {
   const found = ALL_PAIRS.find((p) => p.id === pairSelect.value);
   if (found && found.id !== state.pair.id) {
@@ -170,6 +226,7 @@ pairSelect.addEventListener('change', () => {
     loadData();
   }
 });
+
 tfWrap.addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-tf]');
   if (!btn) return;
@@ -180,53 +237,188 @@ tfWrap.addEventListener('click', (e) => {
   loadData();
 });
 
-// ---------- Indicator math ----------
-function computeSmas(bars) {
-  const s20 = [];
-  const s50 = [];
-  const m20 = new Map();
-  const m50 = new Map();
-  let sum20 = 0;
-  let sum50 = 0;
-  for (let i = 0; i < bars.length; i++) {
-    const c = bars[i].close;
-    sum20 += c;
-    sum50 += c;
-    if (i >= 20) sum20 -= bars[i - 20].close;
-    if (i >= 50) sum50 -= bars[i - 50].close;
-    if (i >= 19) {
-      const v = sum20 / 20;
-      s20.push({ time: bars[i].time, value: v });
-      m20.set(bars[i].time, v);
-    }
-    if (i >= 49) {
-      const v = sum50 / 50;
-      s50.push({ time: bars[i].time, value: v });
-      m50.set(bars[i].time, v);
-    }
+// ---------- Picker indikator ----------
+const indModes = (window.TO_INDICATORS && window.TO_INDICATORS.MODES) || [];
+function buildIndicatorPicker() {
+  const groups = new Map();
+  for (const m of indModes) {
+    const key = m.group || 'Indikator';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(m);
   }
-  return { s20, s50, m20, m50 };
+  indicatorSelect.innerHTML = '';
+  for (const [groupName, modes] of groups) {
+    const og = document.createElement('optgroup');
+    og.label = groupName;
+    for (const m of modes) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      og.appendChild(opt);
+    }
+    indicatorSelect.appendChild(og);
+  }
+  indicatorSelect.value = state.indicator;
+  indicatorSelect.addEventListener('change', () => {
+    state.indicator = indicatorSelect.value;
+    setupIndicator();
+  });
 }
 
-function avgLast(n) {
-  const c = state.closes;
-  if (c.length < n) return null;
-  let s = 0;
-  for (let i = c.length - n; i < c.length; i++) s += c[i];
-  return s / n;
+function updateIndicatorInfo() {
+  const mode = window.TO_INDICATORS && window.TO_INDICATORS.get && window.TO_INDICATORS.get(state.indicator);
+  if (!mode || !indicatorInfoEl) return;
+  const ref = mode.refUrl
+    ? `<a href="${mode.refUrl}" target="_blank" rel="noopener">${mode.ref}</a>`
+    : mode.ref || '';
+  indicatorInfoEl.innerHTML = `Indikator: <b>${mode.label}</b>${ref ? ' · ' + ref : ''}`;
 }
 
-function updateLastSmas(time) {
-  const v20 = avgLast(20);
-  if (v20 != null) {
-    sma20Series.update({ time, value: v20 });
-    state.sma20Map.set(time, v20);
+// ---------- Indikator (engine dari public/indicators.js) ----------
+function computeIndicatorResult() {
+  const eng = window.TO_INDICATORS;
+  if (!eng || typeof eng.compute !== 'function') return { series: [], markers: [] };
+  return eng.compute(state.indicator, state.bars);
+}
+
+function clearIndicator() {
+  for (const slot of indicatorSlots) {
+    try { chart.removeSeries(slot.api); } catch { /* sudah terhapus */ }
   }
-  const v50 = avgLast(50);
-  if (v50 != null) {
-    sma50Series.update({ time, value: v50 });
-    state.sma50Map.set(time, v50);
+  indicatorSlots.length = 0;
+  try { seriesMarkers.setMarkers([]); } catch { /* abaikan */ }
+  state.indValues = [];
+  state.markerCount = 0;
+
+  // Pane kosong otomatis dibersihkan LWC; pastikan tidak ada pane oscillator tersisa.
+  let guard = 0;
+  while (chart.panes().length > 1 && guard++ < 8) {
+    try { chart.removePane(chart.panes().length - 1); } catch { break; }
   }
+}
+
+function buildIndicatorSeries(result) {
+  state.indValues = [];
+  state.markerCount = (result.markers || []).length;
+
+  for (const spec of result.series || []) {
+    const pane = spec.pane || 0;
+    const isHistogram = spec.type === 'histogram';
+    const isDots = spec.type === 'dots';
+    const def = isHistogram ? HistogramSeries : LineSeries;
+    const opts = {
+      color: spec.color,
+      title: spec.title || '',
+      lastValueVisible: false,
+      priceLineVisible: false,
+    };
+    if (isHistogram) {
+      opts.base = 0;
+    } else {
+      opts.lineWidth = spec.lineWidth || 2;
+      if (isDots) {
+        opts.lineVisible = false;
+        opts.pointMarkersVisible = true;
+        opts.pointMarkersRadius = 3;
+      }
+    }
+
+    const api = chart.addSeries(def, opts, pane);
+    for (const pl of spec.priceLines || []) {
+      api.createPriceLine({
+        price: pl.price,
+        color: pl.color,
+        lineWidth: 1,
+        lineStyle: 2, // dashed
+        axisLabelVisible: true,
+        title: '',
+      });
+    }
+    api.setData(spec.data || []);
+    indicatorSlots.push({ api, spec });
+
+    if (spec.legendLabel) {
+      const map = new Map();
+      for (const p of spec.data || []) map.set(p.time, p.value);
+      state.indValues.push({
+        label: spec.legendLabel,
+        color: spec.legendColor || spec.color,
+        digits: spec.legendDigits != null ? spec.legendDigits : state.pair.digits,
+        map,
+      });
+    }
+  }
+
+  // Beri ruang lebih besar untuk pane harga, pane oscillator ~32%.
+  const panes = chart.panes();
+  if (panes.length > 1) {
+    try {
+      panes[0].setStretchFactor(0.68);
+      panes[1].setStretchFactor(0.32);
+    } catch { /* opsional */ }
+  }
+  try { seriesMarkers.setMarkers(result.markers || []); } catch { /* abaikan */ }
+}
+
+// Terapkan hasil indikator ke seri yang sudah ada (realtime/tick) tanpa membuat ulang seri.
+function applyIndicatorData(result) {
+  const specs = result.series || [];
+  const sameShape =
+    specs.length === indicatorSlots.length &&
+    specs.every((sp, i) => {
+      const ex = indicatorSlots[i];
+      return (
+        ex &&
+        ex.spec.type === sp.type &&
+        (ex.spec.pane || 0) === (sp.pane || 0) &&
+        ex.spec.title === sp.title
+      );
+    });
+
+  if (!sameShape) {
+    clearIndicator();
+    buildIndicatorSeries(result);
+    return;
+  }
+
+  state.indValues = [];
+  for (let i = 0; i < specs.length; i++) {
+    const sp = specs[i];
+    const slot = indicatorSlots[i];
+    slot.spec = sp;
+    slot.api.setData(sp.data || []);
+    if (sp.legendLabel) {
+      const map = new Map();
+      for (const p of sp.data || []) map.set(p.time, p.value);
+      state.indValues.push({
+        label: sp.legendLabel,
+        color: sp.legendColor || sp.color,
+        digits: sp.legendDigits != null ? sp.legendDigits : state.pair.digits,
+        map,
+      });
+    }
+  }
+  state.markerCount = (result.markers || []).length;
+  try { seriesMarkers.setMarkers(result.markers || []); } catch { /* abaikan */ }
+}
+
+// Pasang ulang indikator dari nol (ganti mode indikator / ganti pair / timeframe).
+function setupIndicator() {
+  clearIndicator();
+  if (!state.bars.length) {
+    updateIndicatorInfo();
+    return;
+  }
+  buildIndicatorSeries(computeIndicatorResult());
+  updateIndicatorInfo();
+  renderLiveLegend();
+  updateFoot();
+}
+
+// Hitung ulang indikator pada data terbaru (dipanggil tiap candle berubah).
+function refreshIndicators() {
+  if (!state.bars.length) return;
+  applyIndicatorData(computeIndicatorResult());
 }
 
 // ---------- Rendering ----------
@@ -237,9 +429,15 @@ function renderLegend(bar) {
   }
   const cls = bar.close >= bar.open ? 'up' : 'down';
   const d = state.pair.digits;
-  const s20 = state.sma20Map.get(bar.time);
-  const s50 = state.sma50Map.get(bar.time);
   const showVol = state.pair.source === 'binance' || (bar.volume || 0) > 0;
+  const indSpans = state.indValues
+    .map((iv) => {
+      const v = iv.map.get(bar.time);
+      return v != null && Number.isFinite(v)
+        ? `<span>${iv.label} <b style="color:${iv.color}">${fmtPrice(v, iv.digits)}</b></span>`
+        : '';
+    })
+    .join('\n');
   legendEl.innerHTML = `
     <span>Tgl <b>${fmtTime(bar.time)}</b></span>
     <span>O <b class="${cls}">${fmtPrice(bar.open, d)}</b></span>
@@ -247,8 +445,7 @@ function renderLegend(bar) {
     <span>L <b class="${cls}">${fmtPrice(bar.low, d)}</b></span>
     <span>C <b class="${cls}">${fmtPrice(bar.close, d)}</b></span>
     ${showVol ? `<span>Vol <b>${fmtVol(bar.volume || 0)}</b></span>` : ''}
-    ${s20 != null ? `<span>SMA20 <b style="color:#f0b90b">${fmtPrice(s20, d)}</b></span>` : ''}
-    ${s50 != null ? `<span>SMA50 <b style="color:#58a6ff">${fmtPrice(s50, d)}</b></span>` : ''}
+    ${indSpans}
   `;
 }
 
@@ -275,20 +472,25 @@ function updateTicker() {
 }
 
 function updateFoot() {
-  const src = state.pair.source === 'binance' ? 'WebSocket realtime' : 'polling Yahoo 5 dtk';
-  footStatsEl.textContent = `${state.bars.length} bar · ${src} · ${state.liveUpdates} update candle · ${state.polls} poll`;
+  const src =
+    state.pair.source === 'binance'
+      ? state.dataMode === 'direct'
+        ? 'WebSocket Binance langsung'
+        : 'WebSocket via server'
+      : 'polling Yahoo 5 dtk';
+  const mode = window.TO_INDICATORS && window.TO_INDICATORS.get ? window.TO_INDICATORS.get(state.indicator) : null;
+  const indName = mode ? mode.short || mode.id : state.indicator;
+  footStatsEl.textContent = `${state.bars.length} bar · ${src} · ${state.liveUpdates} update candle · ${state.polls} poll · indikator ${indName}`;
 }
 
 // ---------- Bar updates ----------
 function upsertBar(bar, volume) {
   const bars = state.bars;
-  const closes = state.closes;
   const last = bars.at(-1);
   let changed = false;
 
   if (!last || bar.time > last.time) {
     bars.push(bar);
-    closes.push(bar.close);
     changed = true;
   } else if (bar.time === last.time) {
     changed =
@@ -298,7 +500,6 @@ function upsertBar(bar, volume) {
       bar.close !== last.close ||
       (volume != null && volume !== last.volume);
     bars[bars.length - 1] = bar;
-    closes[closes.length - 1] = bar.close;
   } else {
     return false; // data lebih lama dari candle terakhir: abaikan
   }
@@ -315,7 +516,7 @@ function upsertBar(bar, volume) {
     });
   }
   state.lastCandle = { ...bar };
-  updateLastSmas(bar.time);
+  refreshIndicators();
   return true;
 }
 
@@ -369,22 +570,63 @@ function stopStreams() {
   }
 }
 
+function wsUrlFor(cfg) {
+  if (state.dataMode === 'direct') {
+    // Koneksi langsung ke WebSocket publik Binance (tanpa server relay).
+    return `${BINANCE_WS}/${cfg.symbol.toLowerCase()}@kline_${state.interval}`;
+  }
+  const u = new URL('ws', location.href);
+  u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  u.searchParams.set('symbol', cfg.symbol);
+  u.searchParams.set('interval', state.interval);
+  return u.toString();
+}
+
+function parseWsMessage(raw) {
+  if (state.dataMode === 'direct') {
+    // Payload mentah Binance: { e:'kline', k:{ t,o,h,l,c,v,i,x } }
+    if (!raw || raw.e !== 'kline' || !raw.k || raw.k.i !== state.interval) return null;
+    const k = raw.k;
+    return {
+      type: 'kline',
+      interval: k.i,
+      time: Math.floor(k.t / 1000),
+      open: +k.o,
+      high: +k.h,
+      low: +k.l,
+      close: +k.c,
+      volume: +k.v,
+      closed: !!k.x,
+    };
+  }
+  if (!raw || raw.type !== 'kline' || raw.interval !== state.interval) return null;
+  return raw;
+}
+
 function startWs(token) {
   const cfg = state.pair;
   if (token !== state.loadToken || cfg.source !== 'binance') return;
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws?symbol=${cfg.symbol}&interval=${state.interval}`);
+
+  let ws;
+  try {
+    ws = new WebSocket(wsUrlFor(cfg));
+  } catch {
+    setLiveBadge('warn', 'reconnecting…');
+    state.wsRetryTimer = setTimeout(() => startWs(token), 1500);
+    return;
+  }
   state.ws = ws;
 
   ws.onopen = () => {
     if (token !== state.loadToken) return;
-    setLiveBadge('live', 'LIVE · WebSocket');
+    setLiveBadge('live', state.dataMode === 'direct' ? 'LIVE · WebSocket (direct)' : 'LIVE · WebSocket');
   };
   ws.onmessage = (ev) => {
     if (token !== state.loadToken) return;
-    let msg;
-    try { msg = JSON.parse(ev.data); } catch { return; }
-    if (msg.type !== 'kline' || msg.interval !== state.interval) return;
+    let raw;
+    try { raw = JSON.parse(ev.data); } catch { return; }
+    const msg = parseWsMessage(raw);
+    if (!msg) return;
     const { changed } = applyKline(msg);
     if (!changed) return;
     state.liveUpdates++;
@@ -394,6 +636,7 @@ function startWs(token) {
   };
   ws.onclose = () => {
     if (token !== state.loadToken) return;
+    if (state.ws !== ws) return;
     setLiveBadge('warn', 'reconnecting…');
     state.wsRetryTimer = setTimeout(() => startWs(token), 1500);
   };
@@ -404,7 +647,10 @@ function startPolling(token) {
   const tick = async () => {
     if (token !== state.loadToken || state.pair.source !== 'yahoo') return;
     try {
-      const res = await fetch(`/api/quote?symbol=${encodeURIComponent(state.pair.symbol)}&_=${Date.now()}`);
+      const u = new URL('api/quote', location.href);
+      u.searchParams.set('symbol', state.pair.symbol);
+      u.searchParams.set('_', String(Date.now()));
+      const res = await fetch(u, { cache: 'no-store' });
       const q = await res.json();
       if (token !== state.loadToken) return;
       if (!res.ok || !q.ok) throw new Error(q.error || 'HTTP ' + res.status);
@@ -414,6 +660,7 @@ function startPolling(token) {
         state.liveUpdates++;
         updateTicker();
         renderLiveLegend();
+        updateFoot();
       }
       const mt = q.marketTime ? new Date(q.marketTime * 1000).toISOString().slice(11, 19) + ' UTC' : '—';
       setLiveBadge('poll', 'POLL 5 dtk · quote ' + mt);
@@ -428,6 +675,69 @@ function startPolling(token) {
 }
 
 // ---------- Data loading ----------
+async function fetchHistory(cfg, token) {
+  if (state.dataMode === 'direct') {
+    if (cfg.source !== 'binance') {
+      throw new Error('Mode statis hanya mendukung data Binance (pair Yahoo butuh server proxy)');
+    }
+    const limit = DIRECT_LIMIT[state.interval] || 300;
+    const res = await fetch(
+      `${BINANCE_API}/api/v3/klines?symbol=${encodeURIComponent(cfg.symbol)}&interval=${state.interval}&limit=${limit}`,
+      { cache: 'no-store' }
+    );
+    if (token !== state.loadToken) return null;
+    if (!res.ok) throw new Error('Binance HTTP ' + res.status);
+    const klines = await res.json();
+    if (token !== state.loadToken) return null;
+    if (!Array.isArray(klines) || !klines.length) throw new Error('Data Binance kosong');
+    const bars = klines.map((k) => ({
+      time: Math.floor(k[0] / 1000),
+      open: +k[1],
+      high: +k[2],
+      low: +k[3],
+      close: +k[4],
+      volume: +k[5],
+    }));
+
+    let changePercent = null;
+    try {
+      const tr = await fetch(`${BINANCE_API}/api/v3/ticker/24hr?symbol=${encodeURIComponent(cfg.symbol)}`, { cache: 'no-store' });
+      if (tr.ok) {
+        const t = await tr.json();
+        if (t && Number.isFinite(+t.priceChangePercent)) changePercent = +t.priceChangePercent;
+      }
+    } catch { /* ticker opsional */ }
+    if (token !== state.loadToken) return null;
+
+    return {
+      bars,
+      meta: { lastPrice: bars.at(-1).close, changePercent, currency: 'USDT', timezone: 'UTC' },
+    };
+  }
+
+  // Mode server: gunakan endpoint /api/history (Binance & Yahoo).
+  const u = new URL('api/history', location.href);
+  u.searchParams.set('source', cfg.source);
+  u.searchParams.set('symbol', cfg.symbol);
+  u.searchParams.set('interval', state.interval);
+  u.searchParams.set('_', String(Date.now()));
+  const res = await fetch(u, { cache: 'no-store' });
+  const j = await res.json().catch(() => null);
+  if (token !== state.loadToken) return null;
+  if (!res.ok || !j || !j.ok) throw new Error(j?.error || 'HTTP ' + res.status);
+
+  const bars = (j.bars || []).map((b) => ({
+    time: Number(b.time),
+    open: Number(b.open),
+    high: Number(b.high),
+    low: Number(b.low),
+    close: Number(b.close),
+    volume: Number(b.volume || 0),
+  }));
+  if (!bars.length) throw new Error('Data kosong');
+  return { bars, meta: j.meta || {} };
+}
+
 async function loadData() {
   const token = ++state.loadToken;
   stopStreams();
@@ -444,8 +754,11 @@ async function loadData() {
   state.prevClose = null;
 
   pairNameEl.textContent = cfg.short;
+  const direct = state.dataMode === 'direct';
   srcNameEl.textContent =
-    cfg.source === 'binance' ? 'Binance WebSocket · realtime 24/7' : 'Yahoo Finance · polling 5 dtk (mengikuti jam pasar)';
+    cfg.source === 'binance'
+      ? `Binance WebSocket · realtime 24/7${direct ? ' · mode statis (langsung)' : ''}`
+      : 'Yahoo Finance · polling 5 dtk (mengikuti jam pasar)';
   setLiveBadge('', 'memuat data…');
   legendEl.textContent = 'memuat data…';
   priceEl.textContent = '—';
@@ -462,32 +775,15 @@ async function loadData() {
   });
 
   try {
-    const url = `/api/history?source=${cfg.source}&symbol=${encodeURIComponent(cfg.symbol)}&interval=${state.interval}&_=${Date.now()}`;
-    const res = await fetch(url);
-    const j = await res.json();
-    if (token !== state.loadToken) return;
-    if (!res.ok || !j.ok) throw new Error(j.error || 'HTTP ' + res.status);
-
-    const bars = j.bars.map((b) => ({
-      time: Number(b.time),
-      open: Number(b.open),
-      high: Number(b.high),
-      low: Number(b.low),
-      close: Number(b.close),
-      volume: Number(b.volume || 0),
-    }));
-    if (!bars.length) throw new Error('Data kosong');
+    const data = await fetchHistory(cfg, token);
+    if (!data || token !== state.loadToken) return;
+    const { bars, meta } = data;
 
     state.bars = bars;
-    state.closes = bars.map((b) => b.close);
-    state.meta = j.meta || {};
-    state.prevClose = state.meta.previousClose ?? bars[0].open ?? null;
-    state.changePercent = state.meta.changePercent ?? null;
+    state.meta = meta;
+    state.prevClose = meta.previousClose ?? bars[0].open ?? null;
+    state.changePercent = meta.changePercent ?? null;
     state.lastCandle = { ...bars.at(-1) };
-
-    const { s20, s50, m20, m50 } = computeSmas(bars);
-    state.sma20Map = m20;
-    state.sma50Map = m50;
 
     candles.setData(bars);
     volumeSeries.applyOptions({ visible: cfg.source === 'binance' });
@@ -500,9 +796,9 @@ async function loadData() {
           }))
         : []
     );
-    sma20Series.setData(s20);
-    sma50Series.setData(s50);
     chart.timeScale().fitContent();
+
+    setupIndicator();
 
     state.loading = false;
     state.ready = true;
@@ -548,22 +844,54 @@ new ResizeObserver(() => {
 
 // ---------- Debug hook (untuk tes) ----------
 window.__chart = chart;
-window.__debug = () => ({
-  pair: state.pair.id,
-  symbol: state.pair.symbol,
-  short: state.pair.short,
-  source: state.pair.source,
-  interval: state.interval,
-  ready: state.ready,
-  loading: state.loading,
-  error: state.error,
-  bars: state.bars.length,
-  updates: state.liveUpdates,
-  polls: state.polls,
-  lastCandle: state.lastCandle ? { ...state.lastCandle } : null,
-  liveText: liveTextEl.textContent,
-  priceText: priceEl.textContent,
-  legendText: legendEl.textContent.replace(/\s+/g, ' ').trim().slice(0, 120),
-});
+window.__debug = () => {
+  const mode = window.TO_INDICATORS && window.TO_INDICATORS.get ? window.TO_INDICATORS.get(state.indicator) : null;
+  const panes = chart.panes();
+  const lastTime = state.lastCandle ? state.lastCandle.time : null;
+  return {
+    pair: state.pair.id,
+    symbol: state.pair.symbol,
+    short: state.pair.short,
+    source: state.pair.source,
+    interval: state.interval,
+    dataMode: state.dataMode,
+    ready: state.ready,
+    loading: state.loading,
+    error: state.error,
+    bars: state.bars.length,
+    updates: state.liveUpdates,
+    polls: state.polls,
+    lastCandle: state.lastCandle ? { ...state.lastCandle } : null,
+    liveText: liveTextEl.textContent,
+    priceText: priceEl.textContent,
+    legendText: legendEl.textContent.replace(/\s+/g, ' ').trim().slice(0, 200),
+    indicator: state.indicator,
+    indicatorLabel: mode ? mode.label : state.indicator,
+    panes: panes.length,
+    paneHeights: panes.map((_, i) => {
+      try { return chart.paneSize(i).height; } catch { return null; }
+    }),
+    markerCount: state.markerCount,
+    indicatorSeries: indicatorSlots.map((s) => ({
+      title: s.spec.title,
+      type: s.spec.type,
+      pane: s.spec.pane || 0,
+      points: (s.spec.data || []).length,
+    })),
+    indicatorValues: state.indValues.map((iv) => ({
+      label: iv.label,
+      color: iv.color,
+      value: lastTime != null ? iv.map.get(lastTime) ?? null : null,
+    })),
+  };
+};
 
-loadData();
+// ---------- Init ----------
+async function init() {
+  buildIndicatorPicker();
+  state.dataMode = await detectDataMode();
+  applyModeUI();
+  buildPairPicker();
+  loadData();
+}
+init();

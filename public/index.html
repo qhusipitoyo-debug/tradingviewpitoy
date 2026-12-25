@@ -16,7 +16,10 @@
     .brand h1 { font-size: 15px; margin: 0; font-weight: 600; color: var(--bright); letter-spacing: .2px; }
     .brand .ver { font-size: 11px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); }
     .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    select#pair { background: var(--panel); color: var(--bright); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 13px; min-width: 250px; outline: none; }
+    select#pair, select#indicator { background: var(--panel); color: var(--bright); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 13px; outline: none; }
+    select#pair { min-width: 250px; }
+    select#indicator { min-width: 230px; max-width: 300px; }
+    .ctl-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
     .tf { display: inline-flex; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
     .tf button { background: transparent; color: var(--muted); border: 0; padding: 7px 11px; font-size: 12px; font-weight: 600; cursor: pointer; }
     .tf button:hover { color: var(--bright); }
@@ -44,9 +47,11 @@
 
     #legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; font-variant-numeric: tabular-nums; padding: 8px 12px; margin-bottom: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; min-height: 36px; align-items: center; }
     #legend b { color: var(--bright); font-weight: 600; }
-    #chart { width: 100%; height: 540px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-    footer { margin-top: 10px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    #chart { width: 100%; height: 560px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    footer { margin-top: 10px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
+    footer b { color: var(--bright); font-weight: 600; }
     footer a { color: var(--accent); }
+    #footSources { flex-basis: 100%; }
   </style>
 </head>
 <body>
@@ -58,6 +63,9 @@
       </div>
       <div class="controls">
         <select id="pair" aria-label="Pilih pair"></select>
+        <label class="ctl-label">Indikator
+          <select id="indicator" aria-label="Mode indikator"></select>
+        </label>
         <div class="tf" id="tf" role="group" aria-label="Timeframe">
           <button data-tf="1m" class="active">1m</button>
           <button data-tf="5m">5m</button>
@@ -88,11 +96,13 @@
 
     <footer>
       <span id="footStats">—</span>
-      <span>Data: Binance (crypto &amp; token emas, WebSocket realtime) · Yahoo Finance (forex spot &amp; gold futures, polling 5 dtk) ·
+      <span id="indicatorInfo"></span>
+      <span id="footSources">Data: Binance (crypto &amp; token emas, WebSocket realtime) · Yahoo Finance (forex spot &amp; gold futures, polling 5 dtk) ·
         <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a></span>
     </footer>
   </div>
-  <script src="/vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="/app.js"></script>
+  <script src="./vendor/lightweight-charts.standalone.production.js"></script>
+  <script src="./indicators.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>

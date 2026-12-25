@@ -141,13 +141,142 @@ try {
   await page.mouse.move(5, 5);
   await sleep(200);
 
-  // 3. Realtime WebSocket BTC: candle harus berubah
+  // 2b. Mode indikator (port dari kumpulan Pine Script TraderOracle/TradingView)
+  const setIndicator = (id) =>
+    page.evaluate((v) => {
+      const s = document.getElementById('indicator');
+      s.value = v;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    }, id);
+  const waitIndicator = (id) =>
+    page.waitForFunction(
+      (v) => {
+        const d = window.__debug && window.__debug();
+        if (!d || !d.ready || d.indicator !== v) return false;
+        if (!d.indicatorSeries || !d.indicatorSeries.length) return false;
+        return d.indicatorValues.some((x) => x.value != null);
+      },
+      { timeout: 10000 },
+      id
+    );
+
+  const indOpts = await page.evaluate(() =>
+    [...document.querySelectorAll('#indicator option')].map((o) => ({ value: o.value, label: o.textContent, group: o.parentElement.label }))
+  );
+  const wantInd = ['sma', 'ema5813', 'bandexpand', 'ccidc', 'rsicloud', 'lindamacd', 'renko', 'macdpsar'];
+  check(
+    'Selector indikator: 8 mode (termasuk port TraderOracle/TradingView)',
+    wantInd.every((id) => indOpts.some((o) => o.value === id)) && indOpts.some((o) => /TraderOracle/.test(o.group)),
+    `${indOpts.length} mode · ${indOpts.map((o) => o.value).join(', ')}`
+  );
+
+  await setIndicator('ema5813');
+  await waitIndicator('ema5813');
+  const ema = await debug();
+  check(
+    'Indikator EMA 5-8-13: 3 garis overlay + marker sinyal',
+    ema.panes === 1 && ema.indicatorSeries.length === 3 && ema.indicatorSeries.every((s) => s.pane === 0 && s.type === 'line' && s.points > 0) &&
+      ema.markerCount > 0 && ema.indicatorValues.length === 3 && /EMA5/.test(ema.legendText) && /EMA13/.test(ema.legendText),
+    `panes=${ema.panes} series=${ema.indicatorSeries.map((s) => s.title).join('/')} markers=${ema.markerCount} vals=${ema.indicatorValues.map((v) => v.label + '=' + (v.value == null ? 'null' : v.value.toFixed(2))).join(' ')}`
+  );
+
+  await setIndicator('bandexpand');
+  await waitIndicator('bandexpand');
+  const bb = await debug();
+  const bbRef = await page.evaluate(() => document.querySelector('#indicatorInfo a')?.href || '');
+  check(
+    'Indikator Band Expand: BB Upper/Lower overlay + referensi sumber',
+    bb.panes === 1 && bb.indicatorSeries.length === 2 && bb.indicatorSeries.every((s) => s.pane === 0 && s.type === 'line') &&
+      /Upper/.test(bb.legendText) && /Lower/.test(bb.legendText) && /BandExpand\.pine/.test(bbRef) && /github\.com\/TraderOracle\/TradingView/.test(bbRef),
+    `panes=${bb.panes} markers=${bb.markerCount} vals=${bb.indicatorValues.map((v) => v.label + '=' + (v.value == null ? 'null' : v.value.toFixed(2))).join(' ')}`
+  );
+
+  await setIndicator('ccidc');
+  await waitIndicator('ccidc');
+  const cci = await debug();
+  check(
+    'Indikator CCI Double Cross: pane oscillator (CCI 14 + CCI 100)',
+    cci.panes === 2 && cci.indicatorSeries.length === 2 && cci.indicatorSeries.every((s) => s.pane === 1) &&
+      cci.indicatorValues.length === 2 && cci.indicatorValues.every((v) => v.value != null) &&
+      cci.paneHeights[0] > cci.paneHeights[1] && cci.paneHeights[1] > 50 && /CCI14/.test(cci.legendText) && /CCI100/.test(cci.legendText),
+    `panes=${cci.panes} heights=${JSON.stringify(cci.paneHeights)} vals=${cci.indicatorValues.map((v) => v.label + '=' + v.value.toFixed(2)).join(' ')}`
+  );
+  const shotInd = join(root, 'test', 'screenshot-indicator.png');
+  await page.screenshot({ path: shotInd });
+  check('Screenshot mode indikator (pane oscillator) tersimpan', existsSync(shotInd) && statSync(shotInd).size > 30000, `${shotInd} (${statSync(shotInd).size} bytes)`);
+
+  await setIndicator('rsicloud');
+  await waitIndicator('rsicloud');
+  const rsi = await debug();
+  check(
+    'Indikator RSI Cloud: pane oscillator (RSI 14, CCI 20, Money Flow)',
+    rsi.panes === 2 && rsi.indicatorSeries.length === 3 && rsi.indicatorSeries.every((s) => s.pane === 1) &&
+      rsi.indicatorValues.length === 3 && rsi.indicatorValues.every((v) => v.value != null) && /RSI14/.test(rsi.legendText) && /MF20/.test(rsi.legendText),
+    `panes=${rsi.panes} series=${rsi.indicatorSeries.map((s) => s.title).join('/')}`
+  );
+
+  await setIndicator('lindamacd');
+  await waitIndicator('lindamacd');
+  const linda = await debug();
+  check(
+    'Indikator Linda MACD: histogram di pane oscillator',
+    linda.panes === 2 && linda.indicatorSeries.length === 1 && linda.indicatorSeries[0].type === 'histogram' && linda.indicatorSeries[0].pane === 1 &&
+      linda.indicatorValues.length === 1 && linda.indicatorValues[0].value != null && /Hist/.test(linda.legendText),
+    `panes=${linda.panes} Hist=${linda.indicatorValues[0]?.value?.toFixed(2)}`
+  );
+
+  await setIndicator('renko');
+  await waitIndicator('renko');
+  const renko = await debug();
+  check(
+    'Indikator Renko Intensity (WAE): histogram di pane oscillator',
+    renko.panes === 2 && renko.indicatorSeries.length === 1 && renko.indicatorSeries[0].type === 'histogram' && renko.indicatorSeries[0].pane === 1 &&
+      renko.indicatorValues.length === 1 && renko.indicatorValues[0].value != null && /WAE/.test(renko.legendText),
+    `panes=${renko.panes} WAE=${renko.indicatorValues[0]?.value?.toFixed(2)}`
+  );
+
+  await setIndicator('macdpsar');
+  await waitIndicator('macdpsar');
+  const psar = await debug();
+  check(
+    'Indikator MACD + PSAR: titik PSAR overlay + marker Buy/Sell',
+    psar.panes === 1 && psar.indicatorSeries.length === 1 && psar.indicatorSeries[0].type === 'dots' && psar.indicatorSeries[0].pane === 0 &&
+      psar.indicatorValues.length === 1 && psar.indicatorValues[0].value != null && /PSAR/.test(psar.legendText),
+    `panes=${psar.panes} markers=${psar.markerCount} PSAR=${psar.indicatorValues[0]?.value?.toFixed(2)}`
+  );
+
+  await setIndicator('sma');
+  await waitIndicator('sma');
+  const smaBack = await debug();
+  check(
+    'Kembali ke SMA 20/50: pane oscillator ditutup (1 pane)',
+    smaBack.panes === 1 && smaBack.indicatorSeries.length === 2 && smaBack.indicatorSeries.every((s) => s.pane === 0) &&
+      /SMA20/.test(smaBack.legendText) && /SMA50/.test(smaBack.legendText),
+    `panes=${smaBack.panes} series=${smaBack.indicatorSeries.map((s) => s.title).join('/')}`
+  );
+
+  // 3. Realtime WebSocket BTC: candle harus berubah (dan indikator aktif ikut update)
+  await setIndicator('ema5813');
+  await waitIndicator('ema5813');
   const before = await debug();
-  await waitLive('BTCUSDT', 3, 30000);
+  await page.waitForFunction(
+    (sym, min) => {
+      const d = window.__debug && window.__debug();
+      return !!d && d.ready && d.symbol === sym && d.updates >= min;
+    },
+    { timeout: 30000 },
+    'BTCUSDT',
+    before.updates + 3
+  );
   const after = await debug();
   const moved = JSON.stringify(before.lastCandle) !== JSON.stringify(after.lastCandle);
-  check('WebSocket live: candle BTC bergerak', after.updates >= 3 && moved, `updates=${after.updates} close ${before.lastCandle.close} → ${after.lastCandle.close} (t=${new Date(after.lastCandle.time * 1000).toISOString().slice(11, 19)}Z)`);
+  check('WebSocket live: candle BTC bergerak', after.updates >= before.updates + 3 && moved, `updates=${after.updates} close ${before.lastCandle.close} → ${after.lastCandle.close} (t=${new Date(after.lastCandle.time * 1000).toISOString().slice(11, 19)}Z)`);
+  const emaBefore = before.indicatorValues.find((v) => v.label === 'EMA13')?.value;
+  const emaAfter = after.indicatorValues.find((v) => v.label === 'EMA13')?.value;
+  check('Indikator aktif ikut terupdate realtime (EMA13 berubah mengikuti candle)', emaBefore != null && emaAfter != null && emaBefore !== emaAfter, `EMA13 ${emaBefore?.toFixed(2)} → ${emaAfter?.toFixed(2)}`);
   check('Badge live menampilkan LIVE WebSocket', /LIVE/.test(after.liveText) && /WebSocket/.test(after.liveText), after.liveText);
+  await setIndicator('sma');
+  await waitIndicator('sma');
 
   const shotLive = join(root, 'test', 'screenshot-live.png');
   await page.screenshot({ path: shotLive });

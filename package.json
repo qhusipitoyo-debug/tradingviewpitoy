@@ -6,7 +6,9 @@
   "description": "Demo lokal Lightweight Charts v5: chart realtime multi-pair (crypto, emas, forex) via WebSocket Binance + polling Yahoo Finance",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node test/smoke.mjs"
+    "test": "node test/smoke.mjs && node test/static.mjs",
+    "test:server": "node test/smoke.mjs",
+    "test:static": "node test/static.mjs"
   },
   "dependencies": {
     "lightweight-charts": "^5.4.0",

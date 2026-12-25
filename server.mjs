@@ -16,13 +16,13 @@ const UA = 'Mozilla/5.0'; // UA ringkas diperlukan Yahoo; UA Chrome penuh memicu
 
 const BINANCE_INTERVALS = new Set(['1m', '5m', '15m', '1h', '1d']);
 const YAHOO_SPEC = {
-  '1m': { interval: '1m', range: '1d', keep: 180 },
-  '5m': { interval: '5m', range: '5d', keep: 200 },
-  '15m': { interval: '15m', range: '1mo', keep: 200 },
-  '1h': { interval: '60m', range: '3mo', keep: 240 },
+  '1m': { interval: '1m', range: '1d', keep: 300 },
+  '5m': { interval: '5m', range: '5d', keep: 300 },
+  '15m': { interval: '15m', range: '1mo', keep: 300 },
+  '1h': { interval: '60m', range: '3mo', keep: 300 },
   '1d': { interval: '1d', range: '1y', keep: 365 },
 };
-const BINANCE_LIMIT = { '1m': 180, '5m': 200, '15m': 200, '1h': 240, '1d': 365 };
+const BINANCE_LIMIT = { '1m': 300, '5m': 300, '15m': 300, '1h': 300, '1d': 365 };
 const INTERVAL_SECONDS = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '1d': 86400 };
 
 const types = {
