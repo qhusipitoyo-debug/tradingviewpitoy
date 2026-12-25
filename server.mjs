@@ -4,7 +4,9 @@ import { extname, join, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 
-const root = join(fileURLToPath(new URL('.', import.meta.url)), 'public');
+// Aplikasi statis berada di root repo agar langsung dilayani GitHub Pages
+// (deploy from branch `main` / root). Hanya file di daftar putih yang disajikan server.
+const root = fileURLToPath(new URL('.', import.meta.url));
 const cacheDir = join(dirname(fileURLToPath(import.meta.url)), '.cache');
 const cacheFile = join(cacheDir, 'yahoo-cache.json');
 const port = Number(process.env.PORT || 4173);
@@ -222,9 +224,17 @@ const server = createServer(async (req, res) => {
 
     if (url.pathname === '/api/health') return json(res, 200, { ok: true, time: Date.now() });
 
-    // Static files
-    const rel = normalize(url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');
-    const file = join(root, rel);
+    // Static files (hanya aset aplikasi; jangan sajikan server/test/.git/.cache/README)
+    let rel = normalize(url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)).replace(/^[/\\]+/, '');
+    if (rel.startsWith('..')) return json(res, 403, { ok: false, error: 'Forbidden' });
+    const serveRel = rel.split('\\').join('/');
+    const allowedStatic =
+      serveRel === 'index.html' ||
+      serveRel === 'app.js' ||
+      serveRel === 'indicators.js' ||
+      /^vendor\/[A-Za-z0-9._-]+$/.test(serveRel);
+    if (!allowedStatic) return json(res, 404, { ok: false, error: 'Not found' });
+    const file = join(root, serveRel);
     if (!file.startsWith(root)) return json(res, 403, { ok: false, error: 'Forbidden' });
     await stat(file);
     const body = await readFile(file);

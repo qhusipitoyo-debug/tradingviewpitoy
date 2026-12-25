@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 
 const testDir = fileURLToPath(new URL('.', import.meta.url));
-const root = join(testDir, '..', 'public');
+const root = join(testDir, '..'); // file statis aplikasi ada di root repo (lokasi deploy GitHub Pages)
 const PREFIX = '/tradingviewpitoy';
 const port = 4188;
 const base = `http://127.0.0.1:${port}${PREFIX}/`;
@@ -58,10 +58,16 @@ const server = createServer(async (req, res) => {
     }
     let rel = p.slice(PREFIX.length + 1);
     if (rel === '' || rel.endsWith('/')) rel += 'index.html';
-    const file = join(root, normalize(rel));
-    if (!file.startsWith(root + sep)) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Forbidden');
+    rel = normalize(rel).split('\\').join('/');
+    const allowedStatic =
+      rel === 'index.html' ||
+      rel === 'app.js' ||
+      rel === 'indicators.js' ||
+      /^vendor\/[A-Za-z0-9._-]+$/.test(rel);
+    const file = join(root, rel);
+    if (!file.startsWith(root + sep) || !allowedStatic) {
+      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('<!doctype html><title>404</title>Not Found');
       return;
     }
     const s = await stat(file).catch(() => null);

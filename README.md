@@ -39,7 +39,7 @@ Di mode statis (`direct`), pair Yahoo Finance (spot forex & GC=F) disembunyikan 
 
 ## Mode indikator
 
-Pilih lewat dropdown **Indikator** di header. Port JavaScript ada di `public/indicators.js` (`window.TO_INDICATORS`), sumber Pine ada di repo TraderOracle/TradingView (tautan sumber tampil di footer saat mode dipilih).
+Pilih lewat dropdown **Indikator** di header. Port JavaScript ada di `indicators.js` (`window.TO_INDICATORS`), sumber Pine ada di repo TraderOracle/TradingView (tautan sumber tampil di footer saat mode dipilih).
 
 | ID | Mode | Sumber Pine | Tampilan |
 |---|---|---|---|
@@ -57,13 +57,14 @@ Pin indikator dirender memakai pane Lightweight Charts v5 (`chart.addSeries(def,
 ## Arsitektur
 
 - `server.mjs`
+  - Menyajikan `index.html`, `app.js`, `indicators.js`, dan `vendor/` dari root repo (daftar putih; file lain 404).
   - `GET /api/history?source=binance|yahoo&symbol=...&interval=...` — data historis (Binance klines / Yahoo chart API).
   - `GET /api/quote?symbol=...` — quote terakhir Yahoo (untuk polling candle yang sedang berjalan).
   - `WS /ws?symbol=...&interval=...` — relay WebSocket Binance (`data-stream.binance.vision`) ke browser.
   - Cache Yahoo di `.cache/yahoo-cache.json` untuk menghindari rate limit 429 dan fallback ke data terakhir saat Yahoo membatasi request.
-- `public/indicators.js` — mesin mode indikator (`MODES`, `compute(id, bars)`, `get(id)`): SMA/EMA/RMA/StdDev/RSI/CCI/ADX/PSAR + definisi tiap mode (seri, warna, price line, marker).
-- `public/app.js` — deteksi mode `server`/`direct`, picker pair & indikator, chart v5, candle realtime (`series.update`), pengelolaan pane oscillator & marker, legend OHLC + nilai indikator, debug hook `window.__debug()`.
-- `public/index.html` — UI (pair, indikator, timeframe, ticker, legend, footer atribusi).
+- `indicators.js` — mesin mode indikator (`MODES`, `compute(id, bars)`, `get(id)`): SMA/EMA/RMA/StdDev/RSI/CCI/ADX/PSAR + definisi tiap mode (seri, warna, price line, marker).
+- `app.js` — deteksi mode `server`/`direct`, picker pair & indikator, chart v5, candle realtime (`series.update`), pengelolaan pane oscillator & marker, legend OHLC + nilai indikator, debug hook `window.__debug()`.
+- `index.html` — UI (pair, indikator, timeframe, ticker, legend, footer atribusi). Semua aset statis (`index.html`, `app.js`, `indicators.js`, `vendor/`) berada di root repo + `.nojekyll` agar GitHub Pages (deploy from branch `main`, root) langsung menyajikan aplikasi.
 - `test/smoke.mjs` — 33 check mode server: render canvas, crosshair, semua mode indikator, indikator update realtime, WebSocket BTC/PAXG/EUR, timeframe, polling Yahoo, screenshot, atribusi, nol error.
 - `test/static.mjs` — 28 check mode statis: server statis murni di subpath `/tradingviewpitoy/` tanpa `/api` & `/ws`; verifikasi `direct` mode, pair Yahoo tersembunyi, request REST Binance, WebSocket langsung Binance, semua mode indikator, update realtime + CCI, ganti pair emas/forex, screenshot, error.
 
