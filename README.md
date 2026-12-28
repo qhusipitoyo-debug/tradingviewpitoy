@@ -1,6 +1,6 @@
 # Lightweight Charts v5 — Realtime Multi-Pair Demo
 
-Demo chart **TradingView Lightweight Charts v5.4.0** dengan candle bergerak realtime, multi-pair (crypto, emas, forex), timeframe 1m/5m/15m/1h/1D, volume, **8 mode indikator** (termasuk port JavaScript dari kumpulan Pine Script [TraderOracle/TradingView](https://github.com/TraderOracle/TradingView)), plus **entry posisi Buy/Sell, TP/SL, entry terkunci, dan waktu expired** di tiap mode.
+Demo chart **TradingView Lightweight Charts v5.4.0** dengan candle bergerak realtime, multi-pair (crypto, emas, forex), timeframe 1m/5m/15m/1h/1D, volume, **8 mode indikator** (termasuk port JavaScript dari kumpulan Pine Script [TraderOracle/TradingView](https://github.com/TraderOracle/TradingView)), plus **entry posisi Buy/Sell, TP/SL, entry terkunci, dan waktu expired** di tiap mode, serta **hitung mundur candle aktif (candle time)** yang otomatis mengikuti timeframe yang sedang berjalan (1m/5m/15m/1h/1D).
 
 **Live (GitHub Pages, mode statis):** https://qhusipitoyo-debug.github.io/tradingviewpitoy/
 
@@ -9,7 +9,7 @@ Demo chart **TradingView Lightweight Charts v5.4.0** dengan candle bergerak real
 ```bash
 npm install
 npm start             # http://127.0.0.1:4173 (mode server, +Yahoo Finance)
-npm test              # tes server (35 check) + tes mode statis/GitHub Pages (30 check)
+npm test              # tes server (35 check) + tes mode statis/GitHub Pages (33 check)
 npm run test:server   # hanya test/smoke.mjs
 npm run test:static   # hanya test/static.mjs
 ```
@@ -91,10 +91,10 @@ Aturan simulasi posisi (`indicators.js`):
   - `WS /ws?symbol=...&interval=...` — relay WebSocket Binance (`data-stream.binance.vision`) ke browser.
   - Cache Yahoo di `.cache/yahoo-cache.json` untuk menghindari rate limit 429 dan fallback ke data terakhir saat Yahoo membatasi request.
 - `indicators.js` — mesin mode indikator (`MODES`, `compute(id, bars, { tfSeconds })`, `get(id)`): SMA/EMA/RMA/StdDev/RSI/CCI/ADX/PSAR/ATR + definisi tiap mode (seri, warna, price line, marker) + simulasi trade (entry Buy/Sell, SL/TP 1.5R, entry terkunci, expiry, statistik).
-- `app.js` — deteksi mode `server`/`direct`, picker pair & indikator, chart v5, candle realtime (`series.update`), pengelolaan pane oscillator & marker, panel posisi + garis harga Entry/TP/SL, legend OHLC + nilai indikator, debug hook `window.__debug()`.
+- `app.js` — deteksi mode `server`/`direct`, picker pair & indikator, chart v5, candle realtime (`series.update`), pengelolaan pane oscillator & marker, panel posisi + garis harga Entry/TP/SL, legend OHLC + nilai indikator, hitung mundur candle aktif (`updateCandleTimer`, mengikuti `TF_SECONDS[state.interval]`), debug hook `window.__debug()`.
 - `index.html` — UI (pair, indikator, timeframe, ticker, legend, panel trade, footer atribusi). Semua aset statis (`index.html`, `app.js`, `indicators.js`, `vendor/`) berada di root repo + `.nojekyll` agar GitHub Pages (deploy from branch `main`, root) langsung menyajikan aplikasi.
 - `test/smoke.mjs` — 35 check mode server: render canvas, crosshair, semua mode indikator, panel trade + garis Entry/TP/SL, engine trade deterministik 8 mode (Buy/Sell, TP/SL, lock, expiry), indikator update realtime, WebSocket BTC/PAXG/EUR, timeframe, polling Yahoo, screenshot, atribusi, kebersihan error.
-- `test/static.mjs` — 30 check mode statis: server statis murni di subpath `/tradingviewpitoy/` tanpa `/api` & `/ws`; verifikasi `direct` mode, pair Yahoo tersembunyi, request REST Binance, WebSocket langsung Binance, semua mode indikator, panel + engine trade, update realtime + CCI, ganti pair emas/forex, screenshot, error.
+- `test/static.mjs` — 33 check mode statis: server statis murni di subpath `/tradingviewpitoy/` tanpa `/api` & `/ws`; verifikasi `direct` mode, pair Yahoo tersembunyi, request REST Binance, WebSocket langsung Binance, hitung mundur candle aktif (1m & ganti ke 1h), semua mode indikator, panel + engine trade, update realtime + CCI, ganti pair emas/forex, screenshot, error.
 
 ## Atribusi
 

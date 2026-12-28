@@ -308,6 +308,16 @@ try {
 
   await setIndicator('ccidc');
   await waitIndicator('ccidc');
+  // Tunggu layout pane oscillator selesai dihitung (paneSize(1) bisa masih null sesaat setelah pane dibuat).
+  await page
+    .waitForFunction(
+      () => {
+        const d = window.__debug && window.__debug();
+        return !!d && d.panes === 2 && d.paneHeights[1] != null && d.paneHeights[1] > 50;
+      },
+      { timeout: 5000 }
+    )
+    .catch(() => {});
   const cci = await debug();
   check(
     'Mode statis · CCI Double Cross: pane oscillator (CCI 14 + CCI 100)',
@@ -485,6 +495,47 @@ try {
       wsUrls.some((u) => /btcusdt@kline_1m/.test(u)) && wsUrls.some((u) => /paxgusdt@kline_1m/.test(u)) && wsUrls.some((u) => /eurusdt@kline_1m/.test(u)),
     `${wsUrls.length} koneksi · ${[...new Set(wsUrls)].join(' | ')}`
   );
+
+  // 8b. Hitung mundur candle aktif ("candle time") mengikuti timeframe yang sedang berjalan
+  const readTimer = () => page.evaluate(() => (document.getElementById('candleTimerText')?.textContent || '').trim());
+  const timerTitle = () => page.evaluate(() => document.getElementById('candleTimer')?.title || '');
+  const timerSecs = (t) => {
+    const m = String(t).match(/Candle tutup (?:(\d+):)?(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    return (m[1] ? Number(m[1]) * 3600 : 0) + Number(m[2]) * 60 + Number(m[3]);
+  };
+  const s1 = timerSecs(await readTimer());
+  check('Hitung mundur candle aktif tampil pada timeframe 1m', s1 != null && s1 >= 1 && s1 <= 60, await readTimer());
+  await sleep(1500);
+  const s2 = timerSecs(await readTimer());
+  check(
+    'Hitung mundur candle 1m berdetak menurun tiap detik',
+    s2 != null && s2 >= 1 && s2 <= 60 && (s2 < s1 || s1 >= 58), // lompatan wajar saat pergantian menit (sisa bisa tepat 60 dtk)
+    `${s1}s → ${s2}s`
+  );
+
+  await page.click('#tf button[data-tf="1h"]');
+  await waitReady(() => {
+    const d = window.__debug?.();
+    return !!d && d.ready && d.interval === '1h' && d.error == null;
+  }, { timeout: 30000 });
+  await sleep(400);
+  const t1h = await readTimer();
+  const s1h = timerSecs(t1h);
+  const title1h = await timerTitle();
+  check(
+    'Hitung mundur ikut mengikuti timeframe 1h (maks 3600 dtk + judul tooltip)',
+    s1h != null && s1h >= 0 && s1h <= 3600 && /Timeframe 1h/.test(title1h),
+    `${t1h} · ${title1h.slice(0, 70)}`
+  );
+
+  // Kembali ke 1m agar sisa tes & screenshot konsisten dengan kondisi awal.
+  await page.click('#tf button[data-tf="1m"]');
+  await waitReady(() => {
+    const d = window.__debug?.();
+    return !!d && d.ready && d.interval === '1m' && d.error == null;
+  }, { timeout: 30000 });
+  await waitIndicator('sma');
 
   // 9. Crosshair mengupdate legend (SMA + OHLC)
   const box = await page.evaluate(() => {

@@ -43,6 +43,10 @@
     .badge.poll .dot { background: var(--gold); }
     .badge.warn { color: #f0883e; border-color: #4a3219; }
     .badge.warn .dot { background: #f0883e; }
+    .badge.count { color: var(--accent); border-color: #1f3d5c; background: rgba(88, 166, 255, .08); font-variant-numeric: tabular-nums; }
+    .badge.count .dot { background: var(--accent); }
+    .badge.count.soon { color: var(--gold); border-color: #463a10; background: rgba(240, 185, 11, .10); }
+    .badge.count.soon .dot { background: var(--gold); box-shadow: 0 0 0 3px rgba(240, 185, 11, .18); animation: pulse 1s infinite; }
     @keyframes pulse { 0% { opacity: 1; } 50% { opacity: .45; } 100% { opacity: 1; } }
 
     #legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; font-variant-numeric: tabular-nums; padding: 8px 12px; margin-bottom: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; min-height: 36px; align-items: center; }
@@ -86,6 +90,9 @@
           <button data-tf="1h">1h</button>
           <button data-tf="1d">1D</button>
         </div>
+        <span id="candleTimer" class="badge count" role="timer" aria-live="off" title="Sisa waktu candle aktif pada timeframe terpilih">
+          <span class="dot"></span><span id="candleTimerText">—</span>
+        </span>
       </div>
     </header>
 

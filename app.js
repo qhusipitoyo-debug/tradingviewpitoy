@@ -174,6 +174,34 @@ function updateClock() {
 updateClock();
 setInterval(updateClock, 1000);
 
+// ---------- Hitung mundur candle aktif (mengikuti timeframe terpilih) ----------
+const candleTimerEl = document.getElementById('candleTimer');
+const candleTimerTextEl = document.getElementById('candleTimerText');
+
+function fmtCountdown(totalSec) {
+  const s = Math.max(0, Math.floor(totalSec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const p2 = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${p2(m)}:${p2(sec)}` : `${p2(m)}:${p2(sec)}`;
+}
+
+function updateCandleTimer() {
+  if (!candleTimerEl || !candleTimerTextEl) return;
+  const step = TF_SECONDS[state.interval] || 60;
+  const now = Math.floor(Date.now() / 1000);
+  const closeAt = (Math.floor(now / step) + 1) * step;
+  const remaining = closeAt - now;
+  candleTimerTextEl.textContent = `Candle tutup ${fmtCountdown(remaining)}`;
+  candleTimerEl.classList.toggle('soon', remaining <= 10);
+  candleTimerEl.title =
+    `Timeframe ${state.interval} · candle berikutnya ditutup ` +
+    `${new Date(closeAt * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC (sisa ${fmtCountdown(remaining)})`;
+}
+updateCandleTimer();
+setInterval(updateCandleTimer, 500);
+
 // ---------- Mode data (server vs statis/GitHub Pages) ----------
 async function detectDataMode() {
   // GitHub Pages selalu statis: langsung pakai mode direct tanpa memancing 404 /api/health.
